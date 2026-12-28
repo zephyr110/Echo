@@ -115,6 +115,33 @@ final class DatabaseTests: XCTestCase {
         db.close()
     }
 
+    func testSearchMessagesMatchesTextAndFileNames() throws {
+        let dir = try makeTempDir("db")
+        let db = try openDB(dir)
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "s1", serverId: 1, peerId: "bob", direction: .incoming,
+            payload: .makeText("项目 Alpha 进度同步"), status: .received, createdAt: 1000
+        ))
+        let fileRef = FileRef(id: "f1", key: "k", nonce: "n", name: "beta-report.pdf", mime: "application/pdf", size: 12)
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "s2", serverId: 2, peerId: "bob", direction: .outgoing,
+            payload: .makeFile(fileRef), status: .sent, createdAt: 2000
+        ))
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "s3", serverId: 3, peerId: "carol", direction: .incoming,
+            payload: .makeText("gamma"), status: .received, createdAt: 3000
+        ))
+
+        XCTAssertEqual(try db.searchMessages(query: "alpha").map(\.clientMsgId), ["s1"])
+        XCTAssertEqual(try db.searchMessages(query: "项目").map(\.clientMsgId), ["s1"])
+        XCTAssertEqual(try db.searchMessages(query: "BETA").map(\.clientMsgId), ["s2"])
+        XCTAssertEqual(try db.searchMessages(query: "a").map(\.clientMsgId), ["s3", "s2", "s1"])
+        XCTAssertEqual(try db.searchMessages(query: "a", limit: 2).map(\.clientMsgId), ["s3", "s2"])
+        XCTAssertTrue(try db.searchMessages(query: "zzz").isEmpty)
+        XCTAssertTrue(try db.searchMessages(query: "   ").isEmpty)
+        db.close()
+    }
+
     func testWipeClearsUserData() throws {
         let dir = try makeTempDir("db")
         let db = try openDB(dir)

@@ -115,29 +115,54 @@ struct SidebarView: View {
 
     private var chatsList: some View {
         List(selection: selection) {
-            ForEach(filteredConversations) { summary in
-                ConversationRow(
-                    summary: summary,
-                    peer: peer(for: summary.peerId),
-                    isTyping: engine.typingPeers.contains(summary.peerId)
-                )
-                .tag(summary.peerId)
+            if isSearching {
+                if !filteredConversations.isEmpty {
+                    Section("会话") {
+                        ForEach(filteredConversations) { summary in
+                            conversationRow(summary)
+                        }
+                    }
+                }
+                if !messageResults.isEmpty {
+                    Section("消息") {
+                        ForEach(messageResults) { message in
+                            MessageResultRow(
+                                message: message,
+                                peerName: peer(for: message.peerId)?.displayName ?? String(message.peerId.prefix(8)),
+                                onOpen: { openChat(message.peerId) }
+                            )
+                        }
+                    }
+                }
+            } else {
+                ForEach(filteredConversations) { summary in
+                    conversationRow(summary)
+                }
             }
         }
         .listStyle(.sidebar)
         .overlay {
-            if filteredConversations.isEmpty {
-                if searchText.isEmpty {
+            if filteredConversations.isEmpty && messageResults.isEmpty {
+                if isSearching {
+                    ContentUnavailableView.search(text: searchText)
+                } else {
                     ContentUnavailableView {
                         Label("暂无会话", systemImage: "bubble.left.and.bubble.right")
                     } description: {
                         Text("按 ⌘N 新建会话")
                     }
-                } else {
-                    ContentUnavailableView.search(text: searchText)
                 }
             }
         }
+    }
+
+    private func conversationRow(_ summary: ConversationSummary) -> some View {
+        ConversationRow(
+            summary: summary,
+            peer: peer(for: summary.peerId),
+            isTyping: engine.typingPeers.contains(summary.peerId)
+        )
+        .tag(summary.peerId)
     }
 
     private var selection: Binding<String?> {
@@ -147,6 +172,10 @@ struct SidebarView: View {
                 if let value { engine.openConversation(peerId: value) }
             }
         )
+    }
+
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private var filteredConversations: [ConversationSummary] {
@@ -159,6 +188,11 @@ struct SidebarView: View {
             let preview = summary.lastMessage?.payload.preview.lowercased() ?? ""
             return name.contains(query) || username.contains(query) || preview.contains(query)
         }
+    }
+
+    private var messageResults: [StoredMessage] {
+        guard isSearching else { return [] }
+        return Array(engine.searchMessages(searchText).prefix(30))
     }
 
     private func peer(for id: String) -> UserPublic? {
@@ -278,6 +312,37 @@ private struct ConversationRow: View {
                 EmptyView()
             }
         }
+    }
+}
+
+private struct MessageResultRow: View {
+    let message: StoredMessage
+    let peerName: String
+    let onOpen: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(peerName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(Theme.conversationTimestamp(message.createdAt))
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Text(message.payload.preview)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpen)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(peerName)：\(message.payload.preview)")
+        .accessibilityAddTraits(.isButton)
     }
 }
 

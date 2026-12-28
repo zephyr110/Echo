@@ -7,6 +7,7 @@ struct ChatView: View {
     let peerId: String
 
     @State private var showInfo = false
+    @State private var isDropTargeted = false
 
     private var peer: UserPublic? {
         engine.contacts.first { $0.id == peerId }
@@ -20,16 +21,57 @@ struct ChatView: View {
         engine.typingPeers.contains(peerId)
     }
 
+    private var isBlocked: Bool {
+        engine.blockedUserIds.contains(peerId)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let warning = engine.identityWarnings[peerId] {
-                IdentityWarningBanner(text: warning)
+                IdentityWarningBanner(
+                    text: warning,
+                    onReview: { showInfo = true },
+                    onDismiss: { engine.acknowledgeIdentityWarning(peerId: peerId) }
+                )
             }
             MessageListView(engine: engine, peerId: peerId, messages: messages, isTyping: isTyping)
             Divider()
-            ComposerView(engine: engine, peerId: peerId)
+            if isBlocked {
+                BlockedBar {
+                    Task { try? await engine.unblock(userId: peerId) }
+                }
+            } else {
+                ComposerView(engine: engine, peerId: peerId)
+            }
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .padding(8)
+                    .overlay {
+                        Label("松开以发送文件", systemImage: "paperclip")
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            Task { @MainActor in
+                for url in files {
+                    _ = try? await engine.sendAttachment(url, to: peerId)
+                }
+            }
+            return true
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
+        }
         .navigationTitle(peer?.displayName ?? "会话")
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -50,7 +92,7 @@ struct ChatView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("查看联系人资料")
+                .help("查看联系人资料与安全码")
             }
         }
         .sheet(isPresented: $showInfo) {
@@ -71,20 +113,46 @@ struct ChatView: View {
 
 private struct IdentityWarningBanner: View {
     let text: String
+    let onReview: () -> Void
+    let onDismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.shield.fill")
             Text(text)
             Spacer()
+            Button("查看安全码", action: onReview)
+                .controlSize(.small)
+            Button("知道了", action: onDismiss)
+                .controlSize(.small)
         }
         .font(.callout)
-        .foregroundStyle(.orange)
+        .foregroundStyle(.red)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.12))
+        .background(Color.red.opacity(0.1))
         .overlay(alignment: .bottom) { Divider() }
-        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct BlockedBar: View {
+    let onUnblock: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hand.raised.fill")
+                .foregroundStyle(.secondary)
+            Text("已屏蔽该联系人，解除屏蔽后可继续发送消息")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("解除屏蔽", action: onUnblock)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.bar)
     }
 }
 
@@ -107,6 +175,7 @@ struct MessageListView: View {
                                 DayHeader(title: Theme.dayHeader(millis))
                             case .message(let message, let isFirst, let isLast):
                                 MessageBubble(
+                                    engine: engine,
                                     message: message,
                                     isFirstInGroup: isFirst,
                                     isLastInGroup: isLast,
@@ -229,6 +298,7 @@ private struct TypingBubble: View {
 }
 
 struct MessageBubble: View {
+    let engine: ChatEngine
     let message: StoredMessage
     let isFirstInGroup: Bool
     let isLastInGroup: Bool
@@ -245,12 +315,7 @@ struct MessageBubble: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(bubbleFill, in: BubbleShape(direction: message.direction))
-                    .contextMenu {
-                        Button("复制文本") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.payload.text ?? message.payload.preview, forType: .string)
-                        }
-                    }
+                    .contextMenu { bubbleMenu }
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(isOutgoing ? "我" : "对方")：\(message.payload.text ?? message.payload.preview)")
                 if isLastInGroup && isOutgoing {
@@ -262,6 +327,23 @@ struct MessageBubble: View {
     }
 
     @ViewBuilder
+    private var bubbleMenu: some View {
+        if let file = message.payload.file {
+            Button("打开") { AttachmentActions.open(engine: engine, file: file) }
+            Button("另存为…") { AttachmentActions.saveAs(engine: engine, file: file) }
+            Divider()
+            Button("复制文件名") { copyToPasteboard(file.name) }
+        } else {
+            Button("复制文本") { copyToPasteboard(message.payload.text ?? message.payload.preview) }
+        }
+    }
+
+    private func copyToPasteboard(_ string: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(string, forType: .string)
+    }
+
+    @ViewBuilder
     private var content: some View {
         if let text = message.payload.text {
             Text(text)
@@ -269,17 +351,10 @@ struct MessageBubble: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let file = message.payload.file {
-            HStack(spacing: 8) {
-                Image(systemName: message.payload.kind == "image" ? "photo" : "doc.fill")
-                    .font(.system(size: 15))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(file.name)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                    Text(Theme.byteCount(file.size))
-                        .font(.system(size: 11))
-                        .opacity(0.8)
-                }
+            if message.payload.kind == "image" {
+                ImageAttachmentView(engine: engine, file: file)
+            } else {
+                FileAttachmentView(engine: engine, file: file)
             }
         } else {
             Text(message.payload.preview)

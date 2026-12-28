@@ -40,6 +40,73 @@ func readAllBytes(in dir: URL) -> Data {
     return result
 }
 
+/// 启动真实 echo-server 子进程的集成测试基类
+class ServerTestCase: XCTestCase {
+    struct TestServer {
+        let url: URL
+        let dataDir: URL
+        let process: Process
+    }
+
+    func startServer() async throws -> TestServer {
+        let binary = repoRootURL().appendingPathComponent("target/debug/echo-server")
+        guard FileManager.default.isExecutableFile(atPath: binary.path) else {
+            throw XCTSkip("echo-server 未构建（先运行 cargo build -p echo-server）: \(binary.path)")
+        }
+        let port = try freeTCPPort()
+        let dataDir = try makeTempDir("server")
+        let process = Process()
+        process.executableURL = binary
+        var env = ProcessInfo.processInfo.environment
+        env["ECHO_BIND"] = "127.0.0.1:\(port)"
+        env["ECHO_DATA_DIR"] = dataDir.path
+        process.environment = env
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        addTeardownBlock {
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+        }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
+        let api = APIClient(baseURL: url)
+        var healthy = false
+        for _ in 0..<60 {
+            if await api.health() {
+                healthy = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(healthy, "echo-server 未就绪")
+        return TestServer(url: url, dataDir: dataDir, process: process)
+    }
+
+    @MainActor
+    func makeEngine(server: TestServer, label: String) throws -> ChatEngine {
+        let dir = try makeTempDir(label)
+        return try ChatEngine(config: .init(
+            serverURL: server.url,
+            dataDir: dir,
+            keychainService: "echo-test-\(label)-\(UUID().uuidString)",
+            keychainUseSecurity: false,
+            autoReconnect: false
+        ))
+    }
+
+    @MainActor
+    func waitUntil(timeout: TimeInterval = 8, _ condition: @escaping @MainActor () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline {
+                XCTFail("waitUntil 超时")
+                throw CancellationError()
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+}
+
 func freeTCPPort() throws -> Int {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     guard fd >= 0 else { throw POSIXError(.ENFILE) }

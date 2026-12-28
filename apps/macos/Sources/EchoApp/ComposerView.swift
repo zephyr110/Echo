@@ -10,6 +10,9 @@ struct ComposerView: View {
     @State private var editorHeight: CGFloat = 34
     @State private var sending = false
     @State private var typingTask: Task<Void, Never>?
+    @State private var draftTask: Task<Void, Never>?
+    /// 正在回填草稿时吞掉一次 onChange(of: text)，不触发输入中提示与再次保存
+    @State private var pendingRestore: String?
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending
@@ -17,6 +20,17 @@ struct ComposerView: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            Button(action: pickAttachments) {
+                Image(systemName: "paperclip")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("发送图片或文件")
+            .accessibilityLabel("添加附件")
+
             ZStack(alignment: .topLeading) {
                 GrowingTextView(text: $text, height: $editorHeight, onSend: send)
                     .frame(height: editorHeight)
@@ -50,11 +64,26 @@ struct ComposerView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
-        .onChange(of: text) { _, value in updateTyping(value) }
-        .onChange(of: peerId) { _, _ in
+        .onAppear { restoreDraft(for: peerId) }
+        .onChange(of: text) { _, value in
+            if pendingRestore == value {
+                pendingRestore = nil
+                return
+            }
+            pendingRestore = nil
+            updateTyping(value)
+            scheduleDraftSave(value)
+        }
+        .onChange(of: peerId) { oldPeer, newPeer in
             typingTask?.cancel()
+            draftTask?.cancel()
+            flushDraft(for: oldPeer)
             sendTyping(false)
-            text = ""
+            restoreDraft(for: newPeer)
+        }
+        .onDisappear {
+            draftTask?.cancel()
+            flushDraft(for: peerId)
         }
     }
 
@@ -64,10 +93,50 @@ struct ComposerView: View {
         text = ""
         sending = true
         typingTask?.cancel()
+        draftTask?.cancel()
+        engine.saveDraft("", for: peerId)
         sendTyping(false)
         Task { @MainActor in
             defer { sending = false }
             _ = try? await engine.sendText(outgoing, to: peerId)
+        }
+    }
+
+    private func pickAttachments() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        Task { @MainActor in
+            for url in urls {
+                _ = try? await engine.sendAttachment(url, to: peerId)
+            }
+        }
+    }
+
+    private func flushDraft(for peer: String) {
+        guard engine.me != nil else { return }
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        engine.saveDraft(empty ? "" : text, for: peer)
+    }
+
+    private func restoreDraft(for peer: String) {
+        let saved = engine.draft(for: peer)
+        if saved != text {
+            pendingRestore = saved
+            text = saved
+        }
+    }
+
+    private func scheduleDraftSave(_ value: String) {
+        draftTask?.cancel()
+        let peer = peerId
+        let empty = value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        draftTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            engine.saveDraft(empty ? "" : value, for: peer)
         }
     }
 

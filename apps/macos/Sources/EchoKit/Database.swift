@@ -521,6 +521,28 @@ public final class EchoDB: @unchecked Sendable {
         return result
     }
 
+    /// 在解密后的文本与文件名里做大小写不敏感匹配，按时间倒序返回。
+    public func searchMessages(query: String, limit: Int = 50) throws -> [StoredMessage] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("""
+        SELECT \(Self.messageColumns) FROM messages ORDER BY created_at DESC, local_id DESC
+        """)
+        defer { sqlite3_finalize(statement) }
+        var result: [StoredMessage] = []
+        while result.count < limit, sqlite3_step(statement) == SQLITE_ROW {
+            let message = try messageFromRow(statement)
+            let matchesText = message.payload.text?.localizedCaseInsensitiveContains(needle) == true
+            let matchesFile = message.payload.file?.name.localizedCaseInsensitiveContains(needle) == true
+            if matchesText || matchesFile {
+                result.append(message)
+            }
+        }
+        return result
+    }
+
     public func unreadCount(peerId: String) throws -> Int {
         lock.lock()
         defer { lock.unlock() }

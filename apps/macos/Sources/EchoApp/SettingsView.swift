@@ -42,6 +42,30 @@ struct SettingsView: View {
                 }
             }
 
+            Section("隐私与屏蔽") {
+                let blocked = blockedUsers
+                if blocked.isEmpty {
+                    Text("未屏蔽任何联系人")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(blocked, id: \.self) { userId in
+                        HStack {
+                            Text(model.engine?.contacts.first { $0.id == userId }?.displayName ?? userId)
+                            Spacer()
+                            Button("解除屏蔽") {
+                                guard let engine = model.engine else { return }
+                                Task { try? await engine.unblock(userId: userId) }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                Text("屏蔽后双方都无法向对方发送消息；可在聊天中随时解除。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("关于") {
                 LabeledContent("版本", value: Self.version)
                 LabeledContent("协议", value: "Echo 协议 v\(EchoProtocol.version)")
@@ -52,7 +76,12 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 440)
+        .frame(width: 460, height: 520)
+    }
+
+    private var blockedUsers: [String] {
+        guard let engine = model.engine else { return [] }
+        return engine.blockedUserIds.sorted()
     }
 
     private static var version: String {

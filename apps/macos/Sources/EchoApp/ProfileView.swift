@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import EchoKit
 
 struct ProfileView: View {
@@ -15,6 +16,9 @@ struct ProfileView: View {
     @State private var signature = ""
     @State private var saving = false
     @State private var errorText: String?
+    @State private var safetyNumber: String?
+    @State private var safetyError: String?
+    @State private var copiedSafetyNumber = false
     @State private var confirmLogout = false
 
     private var isSelf: Bool {
@@ -50,6 +54,7 @@ struct ProfileView: View {
         .onAppear {
             displayName = user?.displayName ?? ""
             signature = user?.signature ?? ""
+            loadSafetyNumber()
         }
         .confirmationDialog("退出当前账号？", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
@@ -103,10 +108,87 @@ struct ProfileView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(Color.primary.opacity(0.05), in: Capsule())
-            Button("关闭") { dismiss() }
+
+            safetySection
+
+            HStack {
+                Button(blocked ? "解除屏蔽" : "屏蔽此联系人", role: blocked ? nil : .destructive) {
+                    toggleBlock()
+                }
                 .buttonStyle(.bordered)
-                .padding(.top, 4)
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.top, 4)
         }
+    }
+
+    @ViewBuilder
+    private var safetySection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("安全码")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            if let safetyNumber {
+                Text(Self.grouped(safetyNumber))
+                    .font(.system(size: 12, design: .monospaced))
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity)
+                    .padding(8)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityLabel("安全码 \(safetyNumber)")
+                Button(copiedSafetyNumber ? "已复制" : "复制安全码") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(safetyNumber, forType: .string)
+                    copiedSafetyNumber = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else {
+                Text(safetyError ?? "发送一条消息后可查看安全码")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text("与对方当面或通过其他可信渠道核对，一致则未被中间人攻击。")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var blocked: Bool {
+        guard let userId = user?.id else { return false }
+        return engine.blockedUserIds.contains(userId)
+    }
+
+    private func loadSafetyNumber() {
+        guard case .contact(let contact) = mode else { return }
+        do {
+            safetyNumber = try engine.safetyNumber(for: contact.id)
+        } catch {
+            safetyError = error.localizedDescription
+        }
+    }
+
+    private func toggleBlock() {
+        guard let userId = user?.id else { return }
+        Task { @MainActor in
+            if blocked {
+                try? await engine.unblock(userId: userId)
+            } else {
+                try? await engine.block(userId: userId)
+            }
+        }
+    }
+
+    /// 安全码 12 组 5 位数字，按每行 4 组排版便于逐组核对
+    static func grouped(_ number: String) -> String {
+        let groups = number.split(separator: " ")
+        return stride(from: 0, to: groups.count, by: 4).map { start in
+            groups[start..<min(start + 4, groups.count)].joined(separator: " ")
+        }.joined(separator: "\n")
     }
 
     private var isDirty: Bool {

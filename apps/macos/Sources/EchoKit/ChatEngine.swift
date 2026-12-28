@@ -1,11 +1,14 @@
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 public enum EngineError: Error, LocalizedError, Equatable {
     case notAuthenticated
     case notConnected
     case noSession
     case messageNotFound
+    case missingIdentityKey
+    case attachmentTooLarge
 
     public var errorDescription: String? {
         switch self {
@@ -13,6 +16,8 @@ public enum EngineError: Error, LocalizedError, Equatable {
         case .notConnected: return "未连接到服务器"
         case .noSession: return "缺少加密会话"
         case .messageNotFound: return "找不到该消息"
+        case .missingIdentityKey: return "尚未获取到对方的安全码"
+        case .attachmentTooLarge: return "文件超过 25 MB 上限"
         }
     }
 }
@@ -58,6 +63,7 @@ public final class ChatEngine {
     public private(set) var typingPeers: Set<String> = []
     /// peerId → 提示文案（TOFU 身份码变更等）
     public private(set) var identityWarnings: [String: String] = [:]
+    public private(set) var blockedUserIds: Set<String> = []
     public private(set) var lastError: String?
     public var activePeerID: String?
     /// 入站新消息落库后回调（本地通知用）
@@ -133,6 +139,8 @@ public final class ChatEngine {
         messagesByPeer = [:]
         typingPeers = []
         identityWarnings = [:]
+        blockedUserIds = []
+        clearAttachmentCache()
         activePeerID = nil
         lastError = nil
         phase = .loggedOut
@@ -171,8 +179,12 @@ public final class ChatEngine {
             for contact in authOk.contacts {
                 try db.upsertContact(contact)
             }
-            try await publishKeys()
+            let otkCount = try await publishKeys()
             try await syncAll()
+            try? await refreshBlocks()
+            if otkCount < 10 {
+                try await replenishOneTimeKeys()
+            }
             reconnectAttempt = 0
             lastError = nil
             phase = .synced
@@ -231,10 +243,25 @@ public final class ChatEngine {
         return try EchoJSON.decoder.decode(type, from: data)
     }
 
-    private func publishKeys() async throws {
+    private func publishKeys() async throws -> Int {
         let isNew = try db.loadAccount() == nil
         let current = try loadOrCreateAccount()
         let generated = try crypto.generateOneTimeKeys(pickle: current.pickle, count: isNew ? 50 : 10)
+        let updated = StoredAccount(identityKey: current.identityKey, signingKey: current.signingKey, pickle: generated.pickle)
+        try db.saveAccount(updated)
+        account = updated
+        let reply = try await requireWS().request("keys.publish", [
+            "identity_key": .string(updated.identityKey),
+            "signing_key": .string(updated.signingKey),
+            "one_time_keys": .array(generated.oneTimeKeys.map { JSONValue.string($0) }),
+        ])
+        return try decode(KeyPublishReply.self, from: reply).otkCount
+    }
+
+    /// 服务器剩余 OTK 低于阈值时补一批，避免别人发起会话时拿不到一次性密钥
+    private func replenishOneTimeKeys() async throws {
+        let current = try loadOrCreateAccount()
+        let generated = try crypto.generateOneTimeKeys(pickle: current.pickle, count: 50)
         let updated = StoredAccount(identityKey: current.identityKey, signingKey: current.signingKey, pickle: generated.pickle)
         try db.saveAccount(updated)
         account = updated
@@ -486,6 +513,132 @@ public final class ChatEngine {
     public func setTyping(_ active: Bool, to peerId: String) {
         guard let ws else { return }
         Task { await ws.post("typing", ["to": .string(peerId), "active": .bool(active)]) }
+    }
+
+    // MARK: - 加密附件
+
+    /// 服务端按密文体积限 25 MB；AES-GCM 密文多出 12 字节 nonce + 16 字节 tag。
+    public static let maxAttachmentBytes = 25 * 1024 * 1024 - 28
+
+    @discardableResult
+    public func sendAttachment(_ fileURL: URL, to peerId: String) async throws -> StoredMessage {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let fileSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        guard fileSize <= Int64(Self.maxAttachmentBytes) else { throw EngineError.attachmentTooLarge }
+        guard let token else { throw EngineError.notAuthenticated }
+        let prepared = try await Task.detached(priority: .userInitiated) {
+            let data = try Data(contentsOf: fileURL)
+            let key = try AESGCMBox.randomBytes(32)
+            let nonce = try AESGCMBox.randomBytes(12)
+            let sealed = try AESGCMBox.seal(data, key: key, nonce: nonce)
+            return (data: data, key: key, nonce: nonce, sealed: sealed)
+        }.value
+        let uploaded: (id: String, size: Int)
+        do {
+            uploaded = try await api.uploadFile(data: prepared.sealed, token: token)
+        } catch {
+            lastError = error.localizedDescription
+            throw error
+        }
+        cacheAttachment(prepared.data, fileId: uploaded.id)
+        let type = UTType(filenameExtension: fileURL.pathExtension)
+        let ref = FileRef(
+            id: uploaded.id,
+            key: prepared.key.base64EncodedString(),
+            nonce: prepared.nonce.base64EncodedString(),
+            name: fileURL.lastPathComponent,
+            mime: type?.preferredMIMEType ?? "application/octet-stream",
+            size: Int64(prepared.data.count)
+        )
+        let payload: MessagePayload = (type?.conforms(to: .image) ?? false) ? .makeImage(ref) : .makeFile(ref)
+        return try await send(payload: payload, to: peerId)
+    }
+
+    /// 下载并用 FileRef 里的密钥解密，明文缓存到 dataDir/attachments/<id>。
+    public func attachmentData(for file: FileRef) async throws -> Data {
+        if let cached = cachedAttachment(fileId: file.id) { return cached }
+        guard let token else { throw EngineError.notAuthenticated }
+        let sealed = try await api.downloadFile(id: file.id, token: token)
+        guard let key = Data(base64Encoded: file.key) else {
+            throw CipherError(message: "invalid file key")
+        }
+        let plain = try await Task.detached(priority: .userInitiated) {
+            try AESGCMBox.open(sealed, key: key)
+        }.value
+        cacheAttachment(plain, fileId: file.id)
+        return plain
+    }
+
+    private func attachmentCacheURL(fileId: String) -> URL {
+        config.dataDir.appendingPathComponent("attachments", isDirectory: true)
+            .appendingPathComponent(fileId)
+    }
+
+    private func cachedAttachment(fileId: String) -> Data? {
+        guard Self.isCacheableFileId(fileId) else { return nil }
+        return try? Data(contentsOf: attachmentCacheURL(fileId: fileId))
+    }
+
+    private func cacheAttachment(_ data: Data, fileId: String) {
+        guard Self.isCacheableFileId(fileId) else { return }
+        let url = attachmentCacheURL(fileId: fileId)
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.removeItem(at: url)
+        _ = FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600])
+    }
+
+    private func clearAttachmentCache() {
+        try? FileManager.default.removeItem(at: config.dataDir.appendingPathComponent("attachments", isDirectory: true))
+    }
+
+    /// 对方可伪造 FileRef.id，只允许服务端格式的 32 位十六进制，避免缓存路径穿越。
+    private static func isCacheableFileId(_ id: String) -> Bool {
+        id.count == 32 && id.allSatisfy(\.isHexDigit)
+    }
+
+    // MARK: - 安全码 / 屏蔽 / 草稿 / 本地搜索
+
+    public func safetyNumber(for peerId: String) throws -> String {
+        let current = try loadOrCreateAccount()
+        guard let other = try db.contactIdentityKey(userId: peerId) else {
+            throw EngineError.missingIdentityKey
+        }
+        return try crypto.safetyNumber(identityKey: current.identityKey, otherIdentityKey: other)
+    }
+
+    public func acknowledgeIdentityWarning(peerId: String) {
+        identityWarnings.removeValue(forKey: peerId)
+    }
+
+    public func refreshBlocks() async throws {
+        let data = try await requireWS().request("blocks.list")
+        blockedUserIds = Set(try decode(BlocksReply.self, from: data).userIds)
+    }
+
+    public func block(userId: String) async throws {
+        _ = try await requireWS().request("block.add", ["user_id": .string(userId)])
+        blockedUserIds.insert(userId)
+    }
+
+    public func unblock(userId: String) async throws {
+        _ = try await requireWS().request("block.remove", ["user_id": .string(userId)])
+        blockedUserIds.remove(userId)
+    }
+
+    public func draft(for peerId: String) -> String {
+        (try? db.draft(peerId: peerId)) ?? ""
+    }
+
+    public func saveDraft(_ text: String, for peerId: String) {
+        try? db.setDraft(peerId: peerId, text: text.isEmpty ? nil : text)
+    }
+
+    public func searchMessages(_ query: String) -> [StoredMessage] {
+        (try? db.searchMessages(query: query)) ?? []
     }
 
     // MARK: - 联系人 / 资料
