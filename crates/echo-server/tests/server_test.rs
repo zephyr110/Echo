@@ -32,7 +32,11 @@ async fn start_server() -> TestServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
     TestServer {
         addr,
@@ -375,6 +379,30 @@ async fn login_rate_limited_after_failures() {
     )
     .await;
     assert_eq!(status, 429, "expected rate limit, got {body}");
+    assert_eq!(body["code"], "RATE_LIMITED");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn register_rate_limited_per_ip() {
+    let srv = start_server().await;
+    for i in 0..10 {
+        let (status, body) = post_json(
+            &srv.addr,
+            "/api/auth/register",
+            None,
+            &json!({"username": format!("user{i}"), "password": "secret1"}),
+        )
+        .await;
+        assert_eq!(status, 200, "register user{i} failed: {body}");
+    }
+    let (status, body) = post_json(
+        &srv.addr,
+        "/api/auth/register",
+        None,
+        &json!({"username": "user10", "password": "secret1"}),
+    )
+    .await;
+    assert_eq!(status, 429, "expected ip rate limit, got {body}");
     assert_eq!(body["code"], "RATE_LIMITED");
 }
 

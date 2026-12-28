@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use tokio::sync::mpsc::UnboundedSender;
@@ -34,6 +34,31 @@ pub struct Conn {
     pub tx: UnboundedSender<String>,
 }
 
+/// 按键计数的滑动窗口限流，登录/注册按 IP 与账号分别计数。
+#[derive(Default)]
+pub struct SlidingWindow {
+    hits: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl SlidingWindow {
+    pub fn allow(&self, key: &str, limit: usize, window: Duration) -> bool {
+        let mut hits = self.hits.lock().unwrap();
+        let now = Instant::now();
+        if hits.len() > 1024 {
+            hits.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) < window));
+        }
+        let q = hits.entry(key.to_string()).or_default();
+        while q.front().is_some_and(|t| now.duration_since(*t) >= window) {
+            q.pop_front();
+        }
+        if q.len() >= limit {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
+
 pub struct AppState {
     pub config: Config,
     pub db: Mutex<Connection>,
@@ -41,6 +66,7 @@ pub struct AppState {
     pub next_conn_id: AtomicU64,
     /// username -> (failure count, window start) for login rate limiting
     pub login_failures: Mutex<HashMap<String, (u32, Instant)>>,
+    pub auth_window: SlidingWindow,
 }
 
 impl AppState {
@@ -61,6 +87,7 @@ impl AppState {
             online: Mutex::new(HashMap::new()),
             next_conn_id: AtomicU64::new(1),
             login_failures: Mutex::new(HashMap::new()),
+            auth_window: SlidingWindow::default(),
         }))
     }
 
@@ -85,5 +112,22 @@ impl AppState {
 impl Config {
     pub fn db_path(&self) -> PathBuf {
         self.data_dir.join("echo.db")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sliding_window_limits_per_key_and_recovers_after_window() {
+        let limiter = SlidingWindow::default();
+        let window = Duration::from_millis(50);
+        assert!(limiter.allow("ip:a", 2, window));
+        assert!(limiter.allow("ip:a", 2, window));
+        assert!(!limiter.allow("ip:a", 2, window));
+        assert!(limiter.allow("ip:b", 2, window));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(limiter.allow("ip:a", 2, window));
     }
 }

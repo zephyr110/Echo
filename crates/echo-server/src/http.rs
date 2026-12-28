@@ -1,8 +1,9 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -17,6 +18,8 @@ use crate::{auth, db};
 const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_MAX_FAILURES: u32 = 5;
+const AUTH_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_MAX_PER_WINDOW: usize = 10;
 
 pub struct ApiErr {
     pub status: StatusCode,
@@ -82,6 +85,29 @@ fn bearer_user(state: &AppState, headers: &HeaderMap) -> Result<String, ApiErr> 
         .ok_or_else(ApiErr::unauthorized)
 }
 
+/// 登录/注册按 IP 与账号分别做 60 秒滑窗限流。
+fn check_auth_rate(state: &AppState, peer: SocketAddr, username: &str) -> Result<(), ApiErr> {
+    let ip_ok = state.auth_window.allow(
+        &format!("ip:{}", peer.ip()),
+        AUTH_MAX_PER_WINDOW,
+        AUTH_WINDOW,
+    );
+    let account_ok = state.auth_window.allow(
+        &format!("account:{}", username.to_lowercase()),
+        AUTH_MAX_PER_WINDOW,
+        AUTH_WINDOW,
+    );
+    if ip_ok && account_ok {
+        Ok(())
+    } else {
+        Err(ApiErr::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "too many auth requests, try again later",
+        ))
+    }
+}
+
 #[derive(Serialize)]
 struct AuthResp {
     token: String,
@@ -107,9 +133,14 @@ pub async fn health() -> Response {
         .into_response()
 }
 
-pub async fn register(State(state): State<Arc<AppState>>, body: Bytes) -> Result<Response, ApiErr> {
+pub async fn register(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Result<Response, ApiErr> {
     let req: RegisterReq = parse_body(&body)?;
     let username = req.username.trim().to_string();
+    check_auth_rate(&state, peer, &username)?;
     if !is_valid_username(&username) {
         return Err(ApiErr::bad_request(
             "username must be 3-20 chars of letters, digits, _ or -",
@@ -162,9 +193,14 @@ pub async fn register(State(state): State<Arc<AppState>>, body: Bytes) -> Result
     Ok((StatusCode::OK, Json(AuthResp { token, user })).into_response())
 }
 
-pub async fn login(State(state): State<Arc<AppState>>, body: Bytes) -> Result<Response, ApiErr> {
+pub async fn login(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Result<Response, ApiErr> {
     let req: LoginReq = parse_body(&body)?;
     let username = req.username.trim().to_string();
+    check_auth_rate(&state, peer, &username)?;
     let key = username.to_lowercase();
 
     {
