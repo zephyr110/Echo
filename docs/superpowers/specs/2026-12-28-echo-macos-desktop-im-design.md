@@ -54,6 +54,35 @@ origin/master 已从纯 Web 的 React-IM 演进为 Echo monorepo：账号+密码
 - **OpenMLS（RFC 9420）**：为群组设计，1:1 场景复杂度过高 → 暂不选（未来群聊可引入 Megolm/MLS）。
 - **vodozemac**（Matrix 组织维护，Apache-2.0）：Olm = 3DH 握手 + Double Ratchet，1:1 E2EE 的标准解；Rust 实现直接进 workspace，经 UniFFI 供 Swift 调用。
 
+### 2.3 服务端语言：Rust vs Go（与其他备选）
+
+| 维度 | **Rust（选定：axum + tokio）** | Go（net/http + websocket） |
+|---|---|---|
+| 空闲 RSS（本规模） | ~5–15 MB | ~10–25 MB |
+| 100 并发 WS 内存 | ≤ 40 MB 目标轻松达成 | 同样轻松（goroutine 栈 2 KB 起） |
+| 吞吐/延迟 | 更高上限、无 GC | 远够用（文本中转瓶颈在 I/O 与 SQLite） |
+| 单二进制部署 | 是（CI 用 Linux runner 构建，无需本地交叉编译） | 是（`GOOS=linux go build` 零配置交叉编译） |
+| 开发速度 | 中（编译较慢、借用检查摩擦） | 快（编译秒级、并发模型直白） |
+| 与现有栈整合 | 与 `echo-crypto`（vodozemac）、`echo-protocol` 同一 cargo workspace；端到端安全测试（起 server + 两个 Rust 客户端互发密文）全部在 Rust 内完成 | 新增 Go module；DTO 需 Go 结构体镜像 + golden fixtures 约束；工具链从 2 个（Swift+Rust）变 3 个 |
+| 并发模型适配 IM | tokio task + broadcast/mpsc，axum 生态成熟 | goroutine + channel，极其自然（大量 IM 后端用 Go） |
+| 内存安全 | 编译期保证、无 GC | 运行时保证、有 GC |
+| 维护门槛 | 高（所有权/async） | 低 |
+
+**结论：维持 Rust。** 决定性理由不是性能（本规模两者都远超需求），而是：
+
+1. Rust 已是必选项——客户端 E2EE 库 `echo-crypto` 必须用 Rust（vodozemac），选 Rust 服务端不增加工具链；选 Go 则多一个 Go 工具链。
+2. 同一 workspace 让 `echo-protocol` DTO、服务端、以及「两客户端经真 server 互发密文」的端到端安全测试共享同一套类型与一次 `cargo test`，口径不分叉。
+3. 内存/启动指标（≤ 20 MB 空闲）Rust 更稳。
+
+**改选 Go 的触发条件**：维护者明显更熟 Go，或 M1 实测 Rust 交付效率拖慢计划。改 Go 的影响面仅限 `crates/echo-server`（换 Go module + DTO 镜像 + 沿用 golden fixtures）；协议语义、`echo-crypto`、Swift 客户端不受影响；RSS 目标放宽到 ≤ 30 MB。
+
+**其他备选均不优**：
+
+- Node/TypeScript（Fastify + ws）：开发最快、可沿用 Express 经验，但 RSS 50–80 MB、需 Node/Bun 运行时，且客户端已弃 Node 栈 → 多一个工具链且内存指标变差。
+- Elixir/Phoenix Channels：IM 领域并发之王（BEAM），但基线内存 ~80–150 MB、运维与人才成本高，本规模属过杀。
+- Swift/Vapor：与客户端同语言，但 Linux 部署生态薄、二进制大，且仍离不开 Rust 加密 crate → 不优。
+- Java/Netty、C++、Zig：JVM 内存高 / 生态与安全不匹配 → 不选。
+
 ## 3. 总体架构
 
 ```
@@ -332,3 +361,4 @@ apps/macos/
 3. 单设备身份（无多设备/密钥备份），作为已知限制写入 README 与产品内提示。
 4. 产品名沿用 Echo（回音）；Bundle ID 暂定 `com.echo.app`（发布前如需以公司域名为准，统一替换，不影响架构）。
 5. 本地内嵌服务端用于本机演示/开发；生产为独立部署的 echo-server + wss。
+6. 服务端语言维持 Rust（与 Go 的对比及改选条件见 2.3）。
