@@ -77,6 +77,14 @@ fn parse_envelope(envelope: &str) -> Result<OlmMessage, String> {
     serde_json::from_str(envelope).map_err(|e| format!("bad envelope: {e}"))
 }
 
+/// 非 UTF-8 明文不算解密失败：棘轮状态已前进，pickle 必须照常回传给调用方。
+fn plaintext_fields(bytes: Vec<u8>) -> (String, bool) {
+    match String::from_utf8(bytes) {
+        Ok(s) => (s, true),
+        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), false),
+    }
+}
+
 fn op_generate_account() -> Result<Value, String> {
     let account = Account::new();
     Ok(json!({
@@ -104,7 +112,7 @@ fn op_generate_one_time_keys(req: &Value) -> Result<Value, String> {
     }
     .clamp(1, 200) as usize;
     account.generate_one_time_keys(count);
-    // 按 KeyId 排序，发布顺序与生成顺序一致
+    // 按 KeyId 的 base64 字符串排序，只为顺序确定
     let mut pairs: Vec<(String, String)> = account
         .one_time_keys()
         .iter()
@@ -140,10 +148,10 @@ fn op_create_inbound(req: &Value) -> Result<Value, String> {
     let result = account
         .create_inbound_session(SessionConfig::version_1(), identity, &prekey)
         .map_err(|e| format!("create inbound session: {e}"))?;
-    let plaintext =
-        String::from_utf8(result.plaintext).map_err(|e| format!("plaintext is not utf-8: {e}"))?;
+    let (plaintext, utf8) = plaintext_fields(result.plaintext);
     Ok(json!({
         "plaintext": plaintext,
+        "utf8": utf8,
         "pickle": account_pickle_value(&account)?,
         "session_pickle": session_pickle_value(&result.session)?,
     }))
@@ -168,10 +176,10 @@ fn op_decrypt(req: &Value) -> Result<Value, String> {
     let plaintext = session
         .decrypt(&msg)
         .map_err(|e| format!("decrypt failed: {e}"))?;
-    let plaintext =
-        String::from_utf8(plaintext).map_err(|e| format!("plaintext is not utf-8: {e}"))?;
+    let (plaintext, utf8) = plaintext_fields(plaintext);
     Ok(json!({
         "plaintext": plaintext,
+        "utf8": utf8,
         "session_pickle": session_pickle_value(&session)?,
     }))
 }

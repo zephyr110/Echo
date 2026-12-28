@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use echo_protocol::*;
 
@@ -20,6 +20,11 @@ const WS_MAX_MESSAGE: usize = 2 * 1024 * 1024;
 // 单连接 message.send 速率上限：10 秒窗口内最多 30 条
 const MESSAGE_RATE_WINDOW: Duration = Duration::from_secs(10);
 const MESSAGE_RATE_MAX: u32 = 30;
+// 出站帧队列上限：慢客户端不读时在读循环上反压，不无限堆积内存
+const OUTBOUND_QUEUE: usize = 64;
+// keys.fetch 每分钟每用户上限，防止一次性密钥被快速耗尽
+const KEY_FETCH_WINDOW: Duration = Duration::from_secs(60);
+const KEY_FETCH_MAX: usize = 30;
 
 struct MessageRate {
     window_start: Instant,
@@ -59,9 +64,19 @@ fn salvage_id(text: &str) -> String {
         .unwrap_or_default()
 }
 
+async fn close_with_error(
+    tx: mpsc::Sender<String>,
+    writer: tokio::task::JoinHandle<()>,
+    text: String,
+) {
+    let _ = tx.send(text).await;
+    drop(tx);
+    let _ = writer.await;
+}
+
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::channel::<String>(OUTBOUND_QUEUE);
     let writer = tokio::spawn(async move {
         while let Some(text) = rx.recv().await {
             if sink.send(Message::Text(text.into())).await.is_err() {
@@ -75,9 +90,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let first_text = match first {
         Ok(Some(Ok(Message::Text(t)))) => t.to_string(),
         _ => {
-            let _ = tx.send(reply_err("", "AUTH_REQUIRED", "authentication required"));
-            drop(tx);
-            let _ = writer.await;
+            close_with_error(
+                tx,
+                writer,
+                reply_err("", "AUTH_REQUIRED", "authentication required"),
+            )
+            .await;
             return;
         }
     };
@@ -85,92 +103,89 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         Ok(f) => f,
         Err(e) => {
             let id = salvage_id(&first_text);
-            let _ = tx.send(reply_err(&id, "BAD_REQUEST", &e));
-            drop(tx);
-            let _ = writer.await;
+            close_with_error(tx, writer, reply_err(&id, "BAD_REQUEST", &e)).await;
             return;
         }
     };
     if frame.kind != "auth" {
-        let _ = tx.send(reply_err(
-            &frame.id,
-            "AUTH_REQUIRED",
-            "first frame must be auth",
-        ));
-        drop(tx);
-        let _ = writer.await;
+        close_with_error(
+            tx,
+            writer,
+            reply_err(&frame.id, "AUTH_REQUIRED", "first frame must be auth"),
+        )
+        .await;
         return;
     }
     let auth_data: AuthData = match serde_json::from_value(frame.data.clone()) {
         Ok(d) => d,
         Err(e) => {
-            let _ = tx.send(reply_err(
-                &frame.id,
-                "BAD_REQUEST",
-                &format!("bad auth data: {e}"),
-            ));
-            drop(tx);
-            let _ = writer.await;
+            close_with_error(
+                tx,
+                writer,
+                reply_err(&frame.id, "BAD_REQUEST", &format!("bad auth data: {e}")),
+            )
+            .await;
             return;
         }
     };
-    let uid = {
+    let token_hash = auth::token_hash(&auth_data.token);
+    let session = {
         let conn = state.db.lock().unwrap();
-        db::user_id_for_token(&conn, &auth::token_hash(&auth_data.token), auth::now_ms())
+        match db::token_session(&conn, &token_hash, auth::now_ms())
             .ok()
             .flatten()
+        {
+            Some((uid, expires_at)) => {
+                let user = db::find_user_by_id(&conn, &uid).ok().flatten();
+                let contacts = db::contacts_of(&conn, &uid).unwrap_or_default();
+                user.map(|u| (uid, expires_at, u, contacts))
+            }
+            None => None,
+        }
     };
-    let Some(uid) = uid else {
-        let _ = tx.send(reply_err(
-            &frame.id,
-            "AUTH_INVALID",
-            "invalid or expired token",
-        ));
-        drop(tx);
-        let _ = writer.await;
+    let Some((uid, expires_at, user_row, mut contacts)) = session else {
+        close_with_error(
+            tx,
+            writer,
+            reply_err(&frame.id, "AUTH_INVALID", "invalid or expired token"),
+        )
+        .await;
         return;
     };
 
-    // 新连接顶掉旧连接
-    let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
-    let was_online = {
-        let mut online = state.online.lock().unwrap();
-        let was = online.contains_key(&uid);
-        online.insert(
-            uid.clone(),
-            Conn {
-                conn_id,
-                tx: tx.clone(),
-            },
-        );
-        was
-    };
-
-    let (user_row, mut contacts) = {
-        let conn = state.db.lock().unwrap();
-        let user = db::find_user_by_id(&conn, &uid).ok().flatten();
-        let contacts = db::contacts_of(&conn, &uid).unwrap_or_default();
-        (user, contacts)
-    };
-    let Some(user_row) = user_row else {
-        let _ = tx.send(reply_err(&frame.id, "AUTH_INVALID", "user not found"));
-        drop(tx);
-        let _ = writer.await;
-        return;
-    };
     let mut user = user_row.to_public();
     user.online = true;
     for c in &mut contacts {
         c.online = state.is_online(&c.id);
     }
-    let _ = tx.send(reply_ok(
+    // 先入队 auth 回复再登记在线，事件不会抢在认证回复之前到达该连接
+    let auth_reply = reply_ok(
         &frame.id,
         serde_json::to_value(AuthOkData {
             user: user.clone(),
             contacts: contacts.clone(),
         })
         .unwrap(),
-    ));
+    );
+    if tx.send(auth_reply).await.is_err() {
+        drop(tx);
+        let _ = writer.await;
+        return;
+    }
+
+    let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
+    let (close_tx, mut close_rx) = watch::channel(false);
+    // 新连接顶掉旧连接：旧连接收到关闭信号并退出
+    let was_online = state.register_conn(
+        uid.clone(),
+        Conn {
+            conn_id,
+            tx: tx.clone(),
+            token_hash: token_hash.clone(),
+            expires_at,
+            close: close_tx,
+        },
+    );
 
     if !was_online {
         for c in &contacts {
@@ -185,18 +200,35 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     }
 
     let mut message_rate = MessageRate::new();
-    while let Some(msg) = stream.next().await {
-        let text = match msg {
-            Ok(Message::Text(t)) => t.to_string(),
-            Ok(Message::Close(_)) => break,
-            Ok(_) => continue,
-            Err(_) => break,
+    loop {
+        let next = tokio::select! {
+            _ = close_rx.changed() => break,
+            next = stream.next() => next,
         };
+        let text = match next {
+            Some(Ok(Message::Text(t))) => t.to_string(),
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+            Some(Ok(_)) => continue,
+        };
+        if auth::now_ms() >= expires_at {
+            let id = salvage_id(&text);
+            let _ = tx
+                .send(reply_err(&id, "AUTH_INVALID", "token expired"))
+                .await;
+            break;
+        }
         let frame = match parse_client_frame(&text) {
             Ok(f) => f,
             Err(e) => {
                 let id = salvage_id(&text);
-                let _ = tx.send(reply_err(&id, "BAD_REQUEST", &e));
+                let out = reply_err(&id, "BAD_REQUEST", &e);
+                let sent = tokio::select! {
+                    _ = close_rx.changed() => false,
+                    r = tx.send(out) => r.is_ok(),
+                };
+                if !sent {
+                    break;
+                }
                 continue;
             }
         };
@@ -208,7 +240,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 Err(e) => reply_err(&frame.id, e.code, &e.message),
             }
         };
-        if tx.send(out).is_err() {
+        let sent = tokio::select! {
+            _ = close_rx.changed() => false,
+            r = tx.send(out) => r.is_ok(),
+        };
+        if !sent {
             break;
         }
     }
@@ -285,20 +321,40 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                 .take(200)
                 .collect();
             let conn = state.db.lock().unwrap();
-            db::set_keys(&conn, uid, &d.identity_key, &d.signing_key).map_err(internal_err)?;
-            db::insert_one_time_keys(&conn, uid, &keys).map_err(internal_err)?;
+            let tx = conn.unchecked_transaction().map_err(internal_err)?;
+            let rotated =
+                db::set_keys(&tx, uid, &d.identity_key, &d.signing_key).map_err(internal_err)?;
+            // 身份密钥轮换后旧 OTK 已被对端绑定到旧身份，必须一并作废
+            if rotated {
+                db::clear_one_time_keys(&tx, uid).map_err(internal_err)?;
+            }
+            db::insert_one_time_keys(&tx, uid, &keys).map_err(internal_err)?;
+            tx.commit().map_err(internal_err)?;
             let otk_count = db::count_unused_one_time_keys(&conn, uid).map_err(internal_err)?;
             Ok(json!({ "otk_count": otk_count }))
         }
 
         "keys.fetch" => {
             let d: UserIdData = parse(frame)?;
+            if !state.rate_window.allow(
+                &format!("keys.fetch:{uid}"),
+                KEY_FETCH_MAX,
+                KEY_FETCH_WINDOW,
+            ) {
+                return Err(CmdErr::new(
+                    "RATE_LIMITED",
+                    "too many key requests, slow down",
+                ));
+            }
             let conn = state.db.lock().unwrap();
             if !db::are_contacts(&conn, uid, &d.user_id).map_err(internal_err)? {
                 return Err(CmdErr::new(
                     "NOT_CONTACT",
                     "you can only fetch keys of contacts",
                 ));
+            }
+            if db::is_blocked(&conn, uid, &d.user_id).map_err(internal_err)? {
+                return Err(CmdErr::new("BLOCKED", "keys unavailable"));
             }
             let row = db::find_user_by_id(&conn, &d.user_id)
                 .map_err(internal_err)?
@@ -413,40 +469,42 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
             }
             let conversation = conversation_id(uid, &d.to);
             let now = auth::now_ms();
-            let (message_id, created_at, is_new) = {
-                let conn = state.db.lock().unwrap();
-                let receiver = db::find_user_by_id(&conn, &d.to)
-                    .map_err(internal_err)?
-                    .ok_or_else(|| CmdErr::new("USER_NOT_FOUND", "user not found"))?;
-                let _ = receiver;
-                if !db::are_contacts(&conn, uid, &d.to).map_err(internal_err)? {
-                    return Err(CmdErr::new("NOT_CONTACT", "you can only message contacts"));
-                }
-                if db::is_blocked(&conn, uid, &d.to).map_err(internal_err)? {
-                    return Err(CmdErr::new("BLOCKED", "messaging blocked"));
-                }
-                db::insert_message(
-                    &conn,
-                    &db::NewMessage {
-                        client_msg_id: &d.client_msg_id,
-                        conversation_id: &conversation,
-                        sender_id: uid,
-                        receiver_id: &d.to,
-                        envelope_kind: &d.envelope_kind,
-                        envelope: &d.envelope,
-                        created_at: now,
-                    },
-                )
+            let conn = state.db.lock().unwrap();
+            if db::find_user_by_id(&conn, &d.to)
                 .map_err(internal_err)?
-            };
+                .is_none()
+            {
+                return Err(CmdErr::new("USER_NOT_FOUND", "user not found"));
+            }
+            if !db::are_contacts(&conn, uid, &d.to).map_err(internal_err)? {
+                return Err(CmdErr::new("NOT_CONTACT", "you can only message contacts"));
+            }
+            if db::is_blocked(&conn, uid, &d.to).map_err(internal_err)? {
+                return Err(CmdErr::new("BLOCKED", "messaging blocked"));
+            }
+            let (message_id, created_at, is_new) = db::insert_message(
+                &conn,
+                &db::NewMessage {
+                    client_msg_id: &d.client_msg_id,
+                    conversation_id: &conversation,
+                    sender_id: uid,
+                    receiver_id: &d.to,
+                    envelope_kind: &d.envelope_kind,
+                    envelope: &d.envelope,
+                    created_at: now,
+                },
+            )
+            .map_err(internal_err)?;
             if is_new {
                 let ev = NewMessageEvent {
                     message_id,
+                    client_msg_id: d.client_msg_id.clone(),
                     from: uid.to_string(),
-                    envelope_kind: d.envelope_kind,
-                    envelope: d.envelope,
+                    envelope_kind: d.envelope_kind.clone(),
+                    envelope: d.envelope.clone(),
                     created_at,
                 };
+                // 持 DB 锁入队，保证同一接收者的事件顺序等于自增 id 顺序
                 state.send_to_user(
                     &d.to,
                     event("message.new", serde_json::to_value(ev).unwrap()),
@@ -462,7 +520,7 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
         "sync" => {
             let d: SyncData = parse(frame)?;
             let after_id = d.after_id.unwrap_or(0).max(0);
-            let limit = d.limit.unwrap_or(50).clamp(1, 200) as i64;
+            let limit = d.limit.unwrap_or(500).clamp(1, 500) as i64;
             let conn = state.db.lock().unwrap();
             let mut messages =
                 db::messages_after(&conn, uid, after_id, limit + 1).map_err(internal_err)?;

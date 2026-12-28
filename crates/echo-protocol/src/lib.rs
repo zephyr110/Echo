@@ -244,6 +244,7 @@ pub struct SyncReply {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NewMessageEvent {
     pub message_id: i64,
+    pub client_msg_id: String,
     pub from: String,
     pub envelope_kind: String,
     pub envelope: String,

@@ -194,6 +194,58 @@ fn tampered_envelope_fails_to_decrypt() {
 }
 
 #[test]
+fn non_utf8_plaintext_keeps_updated_pickles() {
+    use vodozemac::olm::{Account, SessionConfig};
+    let alice = Account::new();
+    let mut bob = Account::new();
+    bob.generate_one_time_keys(1);
+    let otk = bob.one_time_keys().into_values().next().unwrap();
+    bob.mark_keys_as_published();
+    let mut session = alice
+        .create_outbound_session(SessionConfig::version_1(), bob.curve25519_key(), otk)
+        .unwrap();
+
+    let prekey = session.encrypt(b"\xff\xfe").unwrap();
+    let r = ok(json!({
+        "op": "create_inbound",
+        "pickle": serde_json::to_value(bob.pickle()).unwrap(),
+        "identity_key": alice.curve25519_key().to_base64(),
+        "envelope": serde_json::to_string(&prekey).unwrap(),
+    }));
+    assert_eq!(r["utf8"], false);
+    assert!(r["plaintext"].as_str().unwrap().contains('\u{FFFD}'));
+    assert!(r["pickle"].is_object());
+    let mut bob_session = r["session_pickle"].clone();
+
+    let normal = session.encrypt(b"ok").unwrap();
+    let d = ok(json!({
+        "op": "decrypt",
+        "session_pickle": bob_session,
+        "envelope": serde_json::to_string(&normal).unwrap(),
+    }));
+    assert_eq!(d["plaintext"], "ok");
+    assert_eq!(d["utf8"], true);
+    bob_session = d["session_pickle"].clone();
+
+    let bad = session.encrypt(b"\xff\xfe").unwrap();
+    let d = ok(json!({
+        "op": "decrypt",
+        "session_pickle": bob_session,
+        "envelope": serde_json::to_string(&bad).unwrap(),
+    }));
+    assert_eq!(d["utf8"], false);
+
+    // 非 UTF-8 那条也推进了棘轮，回传的 session_pickle 能继续解后续消息
+    let after = session.encrypt(b"after").unwrap();
+    let d = ok(json!({
+        "op": "decrypt",
+        "session_pickle": d["session_pickle"],
+        "envelope": serde_json::to_string(&after).unwrap(),
+    }));
+    assert_eq!(d["plaintext"], "after");
+}
+
+#[test]
 fn safety_number_is_symmetric_and_well_formed() {
     let a = new_account();
     let b = new_account();

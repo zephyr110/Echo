@@ -351,8 +351,19 @@ async fn register_login_logout_flow() {
     let token2 = body["token"].as_str().unwrap().to_string();
     assert_ne!(token, token2);
 
+    let mut ws = WsClient::connect(&srv.addr).await;
+    ws.auth(&token2).await;
     let (status, _) = post_json(&srv.addr, "/api/auth/logout", Some(&token2), &json!({})).await;
     assert_eq!(status, 200);
+    let msg = tokio::time::timeout(Duration::from_secs(5), ws.ws.next())
+        .await
+        .expect("ws should be closed after logout")
+        .expect("stream ended")
+        .expect("ws error");
+    assert!(
+        matches!(msg, Message::Close(_)),
+        "expected close frame, got {msg:?}"
+    );
     let (status, _) = post_json(&srv.addr, "/api/auth/logout", Some(&token2), &json!({})).await;
     assert_eq!(status, 401);
 }
@@ -519,6 +530,114 @@ async fn keys_publish_and_fetch_consumes_otks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keys_publish_rotation_clears_old_otks() {
+    let srv = start_server().await;
+    let (alice_token, _) = register(&srv.addr, "alice").await;
+    let (bob_token, bob_user) = register(&srv.addr, "bob").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+    let mut bob = WsClient::connect(&srv.addr).await;
+    bob.auth(&bob_token).await;
+    let bob_id = bob_user["id"].as_str().unwrap();
+    alice
+        .request_ok("contacts.add", json!({"user_id": bob_id}))
+        .await;
+    bob.wait_event("contact.added").await;
+
+    bob.request_ok(
+        "keys.publish",
+        json!({"identity_key": "ik1", "signing_key": "sk1", "one_time_keys": ["k1", "k2"]}),
+    )
+    .await;
+    bob.request_ok(
+        "keys.publish",
+        json!({"identity_key": "ik1", "signing_key": "sk1", "one_time_keys": ["k3"]}),
+    )
+    .await;
+    let bundle = alice
+        .request_ok("keys.fetch", json!({"user_id": bob_id}))
+        .await;
+    assert_eq!(bundle["one_time_key"], "k1");
+
+    // 同一身份重复发布不清旧 OTK
+    let republished = bob
+        .request_ok(
+            "keys.publish",
+            json!({"identity_key": "ik1", "signing_key": "sk1", "one_time_keys": []}),
+        )
+        .await;
+    assert_eq!(republished["otk_count"], 2);
+
+    // 身份密钥轮换：旧 OTK 全部作废，只剩本次发布的
+    let rotated = bob
+        .request_ok(
+            "keys.publish",
+            json!({"identity_key": "ik2", "signing_key": "sk2", "one_time_keys": ["k4"]}),
+        )
+        .await;
+    assert_eq!(rotated["otk_count"], 1);
+    let bundle = alice
+        .request_ok("keys.fetch", json!({"user_id": bob_id}))
+        .await;
+    assert_eq!(bundle["identity_key"], "ik2");
+    assert_eq!(bundle["one_time_key"], "k4");
+    let code = alice
+        .request_err("keys.fetch", json!({"user_id": bob_id}))
+        .await;
+    assert_eq!(code, "OTK_EXHAUSTED");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keys_fetch_blocked_and_rate_limited() {
+    let srv = start_server().await;
+    let (mut alice, mut bob) = connect_pair(&srv.addr).await;
+    let user_id = |name: &'static str| {
+        let addr = srv.addr.clone();
+        async move {
+            post_json(
+                &addr,
+                "/api/auth/login",
+                None,
+                &json!({"username": name, "password": "secret1"}),
+            )
+            .await
+            .1["user"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let alice_id = user_id("alice").await;
+    let bob_id = user_id("bob").await;
+    let otks: Vec<String> = (0..40).map(|i| format!("k{i}")).collect();
+    bob.request_ok(
+        "keys.publish",
+        json!({"identity_key": "bob-ik", "signing_key": "bob-sk", "one_time_keys": otks}),
+    )
+    .await;
+
+    bob.request_ok("block.add", json!({"user_id": alice_id}))
+        .await;
+    let code = alice
+        .request_err("keys.fetch", json!({"user_id": bob_id}))
+        .await;
+    assert_eq!(code, "BLOCKED");
+    bob.request_ok("block.remove", json!({"user_id": alice_id}))
+        .await;
+
+    // 被拒的那次也占额度：再成功 29 次后即触发限流
+    for _ in 0..29 {
+        alice
+            .request_ok("keys.fetch", json!({"user_id": bob_id}))
+            .await;
+    }
+    let code = alice
+        .request_err("keys.fetch", json!({"user_id": bob_id}))
+        .await;
+    assert_eq!(code, "RATE_LIMITED");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keys_fetch_requires_contact_and_requires_keys() {
     let srv = start_server().await;
     let (alice_token, _) = register(&srv.addr, "alice").await;
@@ -565,6 +684,7 @@ async fn message_send_events_idempotency_read_and_sync() {
 
     let ev = bob.wait_event("message.new").await;
     assert_eq!(ev["data"]["message_id"], msg_id);
+    assert_eq!(ev["data"]["client_msg_id"], "c-1");
     assert_eq!(ev["data"]["from"], alice_user["id"]);
     assert_eq!(ev["data"]["envelope_kind"], "prekey");
     assert_eq!(ev["data"]["envelope"], "ENV1");
@@ -739,6 +859,10 @@ async fn typing_and_blocking() {
         .await;
     let blocks = bob.request_ok("blocks.list", json!({})).await;
     assert_eq!(blocks["user_ids"], json!([alice_id]));
+    alice
+        .request_ok("typing", json!({"to": bob_id, "active": true}))
+        .await;
+    bob.expect_no_event("typing", 200).await;
 
     let code = alice
         .request_err(
@@ -819,8 +943,26 @@ async fn files_upload_download_requires_auth() {
     let (status, _) = get_bytes(&srv.addr, &format!("/api/files/{id}"), None).await;
     assert_eq!(status, 401);
 
-    let (status, _) = get_bytes(&srv.addr, "/api/files/../../etc/passwd", Some(&token)).await;
-    assert!(status == 400 || status == 404 || status == 401);
+    let (status, body) =
+        get_json(&srv.addr, "/api/files/..%2F..%2Fetc%2Fpasswd", Some(&token)).await;
+    assert_eq!(status, 400, "decoded traversal id must be rejected: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST");
+
+    let (status, _) = get_json(
+        &srv.addr,
+        &format!("/api/files/{}", "z".repeat(32)),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    let (status, _) = get_json(
+        &srv.addr,
+        &format!("/api/files/{}", "0".repeat(32)),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, 404);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -846,8 +988,39 @@ async fn reconnecting_replaces_old_connection() {
     ws1.auth(&alice_token).await;
     let mut ws2 = WsClient::connect(&srv.addr).await;
     ws2.auth(&alice_token).await;
-    ws1.close().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let list = ws2.request_ok("contacts.list", json!({})).await;
-    assert_eq!(list["contacts"].as_array().unwrap().len(), 0);
+
+    // 旧连接被服务端关闭
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws1.ws.next().await {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await
+    .expect("old connection should be closed by server");
+    assert!(closed);
+
+    // 新连接仍是该用户的在线连接：旧连接退出没有把它从在线表里删掉
+    let (bob_token, _) = register(&srv.addr, "bob").await;
+    let mut bob = WsClient::connect(&srv.addr).await;
+    bob.auth(&bob_token).await;
+    let alice_id = post_json(
+        &srv.addr,
+        "/api/auth/login",
+        None,
+        &json!({"username": "alice", "password": "secret1"}),
+    )
+    .await
+    .1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let added = bob
+        .request_ok("contacts.add", json!({"user_id": alice_id}))
+        .await;
+    assert_eq!(added["contact"]["online"], true);
+    let ev = ws2.wait_event("contact.added").await;
+    assert_eq!(ev["data"]["user"]["username"], "bob");
 }

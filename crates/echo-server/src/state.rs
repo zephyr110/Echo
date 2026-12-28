@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc, watch};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -31,10 +31,13 @@ impl Config {
 
 pub struct Conn {
     pub conn_id: u64,
-    pub tx: UnboundedSender<String>,
+    pub tx: mpsc::Sender<String>,
+    pub token_hash: String,
+    pub expires_at: i64,
+    pub close: watch::Sender<bool>,
 }
 
-/// 按键计数的滑动窗口限流，登录/注册按 IP 与账号分别计数。
+/// 按键计数的滑动窗口限流。
 #[derive(Default)]
 pub struct SlidingWindow {
     hits: Mutex<HashMap<String, VecDeque<Instant>>>,
@@ -66,7 +69,7 @@ pub struct AppState {
     pub next_conn_id: AtomicU64,
     /// username -> (failure count, window start) for login rate limiting
     pub login_failures: Mutex<HashMap<String, (u32, Instant)>>,
-    pub auth_window: SlidingWindow,
+    pub rate_window: SlidingWindow,
 }
 
 impl AppState {
@@ -87,7 +90,7 @@ impl AppState {
             online: Mutex::new(HashMap::new()),
             next_conn_id: AtomicU64::new(1),
             login_failures: Mutex::new(HashMap::new()),
-            auth_window: SlidingWindow::default(),
+            rate_window: SlidingWindow::default(),
         }))
     }
 
@@ -95,17 +98,37 @@ impl AppState {
         self.config.data_dir.join("files")
     }
 
-    /// 推一条文本帧给某用户当前在线的连接；不在线返回 false。
+    /// 推一条文本帧给某用户当前在线的连接；不在线或出站队列已满返回 false。
     pub fn send_to_user(&self, user_id: &str, text: String) -> bool {
         let online = self.online.lock().unwrap();
         match online.get(user_id) {
-            Some(conn) => conn.tx.send(text).is_ok(),
+            Some(conn) => conn.tx.try_send(text).is_ok(),
             None => false,
         }
     }
 
     pub fn is_online(&self, user_id: &str) -> bool {
         self.online.lock().unwrap().contains_key(user_id)
+    }
+
+    /// 登记新连接并顶掉旧连接（旧连接收到关闭信号），返回此前是否已有连接。
+    pub fn register_conn(&self, user_id: String, conn: Conn) -> bool {
+        let mut online = self.online.lock().unwrap();
+        let was = online.contains_key(&user_id);
+        if let Some(old) = online.insert(user_id, conn) {
+            let _ = old.close.send(true);
+        }
+        was
+    }
+
+    /// 撤销 token 时关闭用它建立的 WebSocket 连接。
+    pub fn disconnect_token(&self, token_hash: &str) {
+        let online = self.online.lock().unwrap();
+        for conn in online.values() {
+            if conn.token_hash == token_hash {
+                let _ = conn.close.send(true);
+            }
+        }
     }
 }
 

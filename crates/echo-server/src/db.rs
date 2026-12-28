@@ -136,15 +136,35 @@ pub fn insert_user(
     Ok(())
 }
 
+/// 写入/更新身份密钥，返回身份密钥是否发生变化。
 pub fn set_keys(
     conn: &Connection,
     user_id: &str,
     identity_key: &str,
     signing_key: &str,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
+    let old: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT identity_key, signing_key FROM users WHERE id = ?1",
+            params![user_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let rotated = old.is_some_and(|(ik, sk)| {
+        (ik.is_some() && ik.as_deref() != Some(identity_key))
+            || (sk.is_some() && sk.as_deref() != Some(signing_key))
+    });
     conn.execute(
         "UPDATE users SET identity_key = ?2, signing_key = ?3 WHERE id = ?1",
         params![user_id, identity_key, signing_key],
+    )?;
+    Ok(rotated)
+}
+
+pub fn clear_one_time_keys(conn: &Connection, user_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM one_time_keys WHERE user_id = ?1",
+        params![user_id],
     )?;
     Ok(())
 }
@@ -412,6 +432,20 @@ pub fn user_id_for_token(
         "SELECT user_id FROM tokens WHERE token_hash = ?1 AND expires_at > ?2",
         params![token_hash, now],
         |row| row.get(0),
+    )
+    .optional()
+}
+
+/// 有效 token 对应的用户与过期时间。
+pub fn token_session(
+    conn: &Connection,
+    token_hash: &str,
+    now: i64,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    conn.query_row(
+        "SELECT user_id, expires_at FROM tokens WHERE token_hash = ?1 AND expires_at > ?2",
+        params![token_hash, now],
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()
 }

@@ -1,1 +1,1 @@
-{"type":"event","event":"message.new","data":{"message_id":42,"from":"user-b","envelope_kind":"olm","envelope":"BBBB","created_at":1767000000000}}
+{"type":"event","event":"message.new","data":{"message_id":42,"client_msg_id":"m-1","from":"user-b","envelope_kind":"olm","envelope":"BBBB","created_at":1767000000000}}

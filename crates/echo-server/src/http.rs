@@ -87,12 +87,12 @@ fn bearer_user(state: &AppState, headers: &HeaderMap) -> Result<String, ApiErr> 
 
 /// 登录/注册按 IP 与账号分别做 60 秒滑窗限流。
 fn check_auth_rate(state: &AppState, peer: SocketAddr, username: &str) -> Result<(), ApiErr> {
-    let ip_ok = state.auth_window.allow(
+    let ip_ok = state.rate_window.allow(
         &format!("ip:{}", peer.ip()),
         AUTH_MAX_PER_WINDOW,
         AUTH_WINDOW,
     );
-    let account_ok = state.auth_window.allow(
+    let account_ok = state.rate_window.allow(
         &format!("account:{}", username.to_lowercase()),
         AUTH_MAX_PER_WINDOW,
         AUTH_WINDOW,
@@ -173,7 +173,11 @@ pub async fn register(
         }
     }
 
-    let password_hash = auth::hash_password(&req.password).map_err(internal)?;
+    let password = req.password.clone();
+    let password_hash = tokio::task::spawn_blocking(move || auth::hash_password(&password))
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
     let id = format!("u_{}", Uuid::new_v4().simple());
     let token = auth::new_token();
     let now = auth::now_ms();
@@ -181,9 +185,20 @@ pub async fn register(
 
     let user = {
         let conn = state.db.lock().unwrap();
-        db::insert_user(&conn, &id, &username, &password_hash, &display_name, now)
-            .map_err(internal)?;
-        db::store_token(&conn, &auth::token_hash(&token), &id, expires_at).map_err(internal)?;
+        let tx = conn.unchecked_transaction().map_err(internal)?;
+        db::insert_user(&tx, &id, &username, &password_hash, &display_name, now).map_err(|e| {
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+                ApiErr::new(
+                    StatusCode::CONFLICT,
+                    "USER_EXISTS",
+                    "username already taken",
+                )
+            } else {
+                internal(e)
+            }
+        })?;
+        db::store_token(&tx, &auth::token_hash(&token), &id, expires_at).map_err(internal)?;
+        tx.commit().map_err(internal)?;
         db::find_user_by_id(&conn, &id)
             .map_err(internal)?
             .ok_or_else(|| internal("user vanished after insert"))?
@@ -220,12 +235,26 @@ pub async fn login(
         let conn = state.db.lock().unwrap();
         db::find_user_by_username(&conn, &username).map_err(internal)?
     };
+    let password = req.password.clone();
     let ok = match &row {
-        Some(r) => auth::verify_password(&req.password, &r.password_hash),
-        None => false,
+        Some(r) => {
+            let hash = r.password_hash.clone();
+            tokio::task::spawn_blocking(move || auth::verify_password(&password, &hash))
+                .await
+                .map_err(internal)?
+        }
+        None => {
+            tokio::task::spawn_blocking(move || auth::burn_password_check(&password))
+                .await
+                .map_err(internal)?;
+            false
+        }
     };
     if !ok {
         let mut failures = state.login_failures.lock().unwrap();
+        if failures.len() > 1024 {
+            failures.retain(|_, (_, since)| since.elapsed() < LOGIN_WINDOW);
+        }
         let entry = failures.entry(key).or_insert((0, Instant::now()));
         if entry.1.elapsed() >= LOGIN_WINDOW {
             *entry = (1, Instant::now());
@@ -258,39 +287,49 @@ pub async fn logout(
 ) -> Result<Response, ApiErr> {
     let token = bearer_token(&headers).ok_or_else(ApiErr::unauthorized)?;
     let _ = bearer_user(&state, &headers)?;
+    let token_hash = auth::token_hash(&token);
     {
         let conn = state.db.lock().unwrap();
-        db::delete_token(&conn, &auth::token_hash(&token)).map_err(internal)?;
+        db::delete_token(&conn, &token_hash).map_err(internal)?;
     }
+    state.disconnect_token(&token_hash);
     Ok(Json(json!({"ok": true})).into_response())
 }
 
 pub async fn upload_file(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    body: Bytes,
+    request: axum::extract::Request,
 ) -> Result<Response, ApiErr> {
     let uid = bearer_user(&state, &headers)?;
+    // 先鉴权再读 body，未认证的请求不占用 25MB 缓冲
+    let body = axum::body::to_bytes(request.into_body(), MAX_FILE_BYTES)
+        .await
+        .map_err(|_| {
+            ApiErr::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                "file exceeds 25MB limit",
+            )
+        })?;
     if body.is_empty() {
         return Err(ApiErr::bad_request("empty body"));
-    }
-    if body.len() > MAX_FILE_BYTES {
-        return Err(ApiErr::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "PAYLOAD_TOO_LARGE",
-            "file exceeds 25MB limit",
-        ));
     }
     let id = Uuid::new_v4().simple().to_string();
     let size = body.len() as i64;
     let path = state.files_dir().join(format!("{id}.bin"));
-    tokio::task::spawn_blocking(move || std::fs::write(&path, &body))
+    let write_path = path.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(&write_path, &body))
         .await
         .map_err(internal)?
         .map_err(internal)?;
     {
         let conn = state.db.lock().unwrap();
-        db::insert_file(&conn, &id, &uid, size, auth::now_ms()).map_err(internal)?;
+        if let Err(e) = db::insert_file(&conn, &id, &uid, size, auth::now_ms()) {
+            drop(conn);
+            let _ = std::fs::remove_file(&path);
+            return Err(internal(e));
+        }
     }
     Ok(Json(json!({"id": id, "size": size})).into_response())
 }

@@ -31,6 +31,14 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 用户不存在时也跑一次同成本的 Argon2 校验，避免按响应时间枚举用户名。
+pub fn burn_password_check(password: &str) {
+    use std::sync::OnceLock;
+    static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+    let hash = DUMMY_HASH.get_or_init(|| hash_password("echo-dummy-password").unwrap_or_default());
+    let _ = verify_password(password, hash);
+}
+
 /// 32 字节随机 token（hex）。库里只存 SHA-256。
 pub fn new_token() -> String {
     let mut buf = [0u8; 32];
