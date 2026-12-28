@@ -189,26 +189,26 @@ fn errors_are_reported_for_bad_input() {
 #[test]
 fn c_abi_call_and_free_roundtrip() {
     let req = CString::new(json!({"op": "generate_account"}).to_string()).unwrap();
-    let out = echo_crypto_call(req.as_ptr());
+    let out = unsafe { echo_crypto_call(req.as_ptr()) };
     assert!(!out.is_null());
     let text = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_string();
-    echo_crypto_free(out);
+    unsafe { echo_crypto_free(out) };
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["ok"], true);
 
-    let null_out = echo_crypto_call(std::ptr::null());
+    let null_out = unsafe { echo_crypto_call(std::ptr::null()) };
     assert!(!null_out.is_null());
     let text = unsafe { CStr::from_ptr(null_out) }.to_str().unwrap().to_string();
-    echo_crypto_free(null_out);
+    unsafe { echo_crypto_free(null_out) };
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["ok"], false);
 
     let invalid_utf8: [u8; 3] = [0xff, 0xfe, 0x00];
-    let out = echo_crypto_call(invalid_utf8.as_ptr() as *const std::os::raw::c_char);
+    let out = unsafe { echo_crypto_call(invalid_utf8.as_ptr() as *const std::os::raw::c_char) };
     let text = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_string();
-    echo_crypto_free(out);
+    unsafe { echo_crypto_free(out) };
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["ok"], false);
 
-    echo_crypto_free(std::ptr::null_mut());
+    unsafe { echo_crypto_free(std::ptr::null_mut()) };
 }
