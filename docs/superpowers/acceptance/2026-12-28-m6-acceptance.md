@@ -1,7 +1,7 @@
 # Echo M6 性能与验收记录
 
 - 日期：2026-12-28
-- 代码基线：`a6e3479`（本条记录随后的文档提交不改变代码）
+- 代码基线：`7c61c42`（性能数据在 `a6e3479` 上采集；其后仅新增 CI runner 调整、登录/注册限流与 dmg 打包，不影响已测项口径）
 - 测量机器：Apple M5 / 24 GB / macOS 27.2.1 (26B131) / Xcode 27.3 / rustc 1.101.0 / Swift 6.4.4
 - 对照：`docs/superpowers/specs/2026-12-28-echo-macos-desktop-im-design.md` §8（性能目标）、§9（质量门禁）、§10（M6）
 
@@ -17,7 +17,7 @@
 | 加解密单条 | ≤ 5 ms | encrypt **p95 0.061 ms**（mean 0.040，max 0.074）；decrypt **p95 0.023 ms**（mean 0.021，max 0.024），n=2000 | ✅ |
 | echo-server RSS 空闲 | ≤ 20 MB | **4.9 MB** | ✅ |
 | echo-server RSS 100 并发连接 | ≤ 40 MB | **37.8 MB**（100 个独立账号各 1 条已认证 WS 连接） | ✅ |
-| 安装包 | ≤ 25 MB（dmg） | **8.8 MB** `dist/Echo.app`（未打 dmg，见偏差） | ✅ |
+| 安装包 | ≤ 25 MB（dmg） | **3.6 MB** `dist/Echo.dmg`（内含 8.9 MB `dist/Echo.app`） | ✅ |
 
 ### 测量口径与备注
 
@@ -26,7 +26,7 @@
 - **发送 → 回显往返**：临时 XCTest（测完即删，未入库）在 release 构建的 EchoKit 客户端 + release `echo-server` 上跑：`alice.sendText` 发出后 0.5 ms 轮询，直到 `bob` 侧解密落库并把消息更新到 `@Observable` 状态（含一次 Olm 加密、服务端落库转发、一次解密与本地加密入库）。受单连接 30 条/10 秒限流约束，分两批各 24 条，批间等待 11 s 不计入计时；测量含 0.5 ms 轮询粒度。
 - **加解密单条**：临时 `cargo run --release -p echo-crypto --example bench_crypto`（测完即删，未入库），走 `echo_crypto::dispatch` 的完整 JSON 调用路径，含会话 pickle 序列化/反序列化；2000 条连续加密再顺序解密。
 - **echo-server RSS**：`ps -o rss=`（KB → MB）。空闲指 release `echo-server` 无连接、无数据；并发指同一进程上 100 个独立账号通过标准库手写的 WS 客户端完成 `auth` 后各持一条连接，1 s 后采样。达线但余量仅 2.2 MB，真实负载（群发事件、附件等）需另行压测。
-- **安装包**：`du -sh dist/Echo.app`，含 AppIcon.icns（211 KB）与内嵌 echo-server；使用 ad-hoc 签名。
+- **安装包**：`du -sh dist/Echo.dmg` 3.6 MB（UDZO），`hdiutil verify` CRC 校验通过；挂载后含 `Echo.app`（8.9 MB，含 AppIcon.icns 211 KB 与内嵌 echo-server）与 `Applications -> /Applications` 软链，拖入即可安装；使用 ad-hoc 签名。
 
 ## 2. 未测项说明
 
@@ -41,15 +41,15 @@
 |---|---|
 | `cargo fmt --check` | 干净 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 零告警 |
-| `cargo test --workspace` | **28 通过**：echo-crypto 8、echo-protocol 4、echo-server 集成 16（server_test 15 + e2e_encrypted 1） |
+| `cargo test --workspace` | **30 通过**：echo-crypto 8、echo-protocol 4、echo-server 单元 1（`SlidingWindow`）+ 集成 17（server_test 16 + e2e_encrypted 1） |
 | `swift test`（apps/macos） | **31 通过** |
-| CI（`.github/workflows/ci.yml`） | rust job：fmt --check / clippy -D warnings / cargo test；swift job：xcframework 构建 / cargo build echo-server / swift build / swift test；push 仅 `master`，PR 走 `pull_request`（消除同分支双跑）。PR #9 run [52255209905](https://github.com/zephyr110/Echo/actions/runs/52255209905)（提交 `a6e3479`）：rust ✅、swift ✅ |
-| 安全评审清单（`docs/security-checklist.md`） | 已签核；4 项回退/缺口与 1 项未实现（IP 维度限流）已列明 |
+| CI（`.github/workflows/ci.yml`） | rust job（`ubuntu-latest`）：fmt --check / clippy -D warnings / cargo test；swift job（`macos-15`）：xcframework 构建 / cargo build echo-server / swift build / swift test；push 仅 `master`，PR 走 `pull_request`（消除同分支双跑）。rust job 从 macOS arm64 runner 移回 Linux：后者容量紧张会排队 15 分钟后取消（steps=0）。PR #9 run [52261780241](https://github.com/zephyr110/Echo/actions/runs/52261780241)（提交 `4294bb7`）：rust ✅（1m1s）、swift ✅（1m32s） |
+| 安全评审清单（`docs/security-checklist.md`） | 已签核；4 项回退/限制与 1 项部署注意（反向代理后 IP 限流）已列明 |
 
 ## 4. 与规格的偏差
 
 - **加密 FFI**：用手写 C ABI（`echo_crypto_call` / `echo_crypto_free`，JSON 载荷）替代 UniFFI；xcframework 由 `scripts/build-crypto-xcframework.sh` 生成。
 - **本地数据库**：用系统 `SQLite3` C API 替代 GRDB。
 - **UI 测试**：SwiftPM 工程无 Xcode 工程与 XCUITest 冒烟，交互验证以 Swift Testing/XCTest 集成测试 + 手工验收为准。
-- **打包**：交付 `dist/Echo.app`（`scripts/build-app.sh`），未生成 dmg；签名是 ad-hoc，无 Developer ID 与公证（需 Apple 账号）。
+- **打包**：交付 `dist/Echo.app` 与 `dist/Echo.dmg`（`scripts/build-app.sh`）；签名是 ad-hoc，无 Developer ID 与公证（需 Apple 账号）。
 - **图标**：由 `scripts/make-icon.swift` 程序化绘制（蓝色渐变圆角方块 + 白色双气泡 SF Symbol），`build-app.sh` 经 `iconutil` 打包 `AppIcon.icns`。

@@ -19,7 +19,7 @@ crates/echo-crypto     E2EE（vodozemac Olm）+ C ABI，供 Swift 调用
 crates/echo-server     axum + SQLite 服务端（含附件存储）
 protocol/fixtures      双端共用协议样本
 apps/macos             原生 SwiftUI 客户端（EchoKit 服务层 + EchoApp 界面）
-scripts/               打包脚本（XCFramework、Echo.app）
+scripts/               打包脚本（XCFramework、Echo.app / Echo.dmg）
 docs/superpowers/      设计文档与实施计划
 ```
 
@@ -33,8 +33,8 @@ cargo clippy --workspace --all-targets       # Rust 静态检查
 ./scripts/build-crypto-xcframework.sh        # 生成 Swift 用的 CEchoCrypto.xcframework
 (cd apps/macos && swift test)                # 客户端测试（含与服务端的集成测试）
 cargo run -p echo-server --release           # 单独启动服务端（默认 127.0.0.1:4000）
-./scripts/build-app.sh                       # 打包 dist/Echo.app（内嵌 echo-server）
-open dist/Echo.app
+./scripts/build-app.sh                       # 打包 dist/Echo.app 与 dist/Echo.dmg（内嵌 echo-server）
+open dist/Echo.app                           # 或打开 dist/Echo.dmg 拖入 Applications
 ```
 
 `build-app.sh` 依赖已生成的 `apps/macos/Vendor/CEchoCrypto.xcframework`，首次请先跑 `build-crypto-xcframework.sh`。
@@ -43,7 +43,7 @@ open dist/Echo.app
 
 - 身份密钥与会话状态只在本机（Keychain + 本地 SQLite，`Application Support` 下 0700 目录）。服务器数据库只存用户名、公钥、密文信封与密文附件。
 - 首次注册时生成并上传一次性密钥；连接后若剩余不足 10 个会自动补充。
-- 附件明文缓存为 0600 文件，退出登录时清空。
+- 附件缓存以本地主密钥加密后落盘（0600），退出登录时清空。
 - 核对安全码一致即可确认没有中间人；对方身份密钥变化时会给出警示并要求重新核对。
 
 ## 已知限制

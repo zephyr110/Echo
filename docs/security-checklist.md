@@ -2,8 +2,8 @@
 
 - 签核日期：2026-12-28
 - 对照规格：`docs/superpowers/specs/2026-12-28-echo-macos-desktop-im-design.md` §4（端到端加密安全设计）、§4.7（自动化断言）
-- 验证基线：提交 `a6e3479`（`cargo test --workspace` 28 项通过，`swift test` 31 项通过，`cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 干净）
-- 结论：**P0 安全承诺均有自动化断言支撑并通过**；存在 4 项已写明的不覆盖项/回退路径（见文末「遗留缺口与已知限制」），上线公网前需按建议处置。
+- 验证基线：提交 `7c61c42`（`cargo test --workspace` 30 项通过，`swift test` 31 项通过，`cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 干净）
+- 结论：**P0 安全承诺均有自动化断言支撑并通过**；仍有分发签名、元数据可见、主密钥回退与单设备身份 4 项已写明的限制/回退，以及 1 项反向代理下的 IP 限流部署注意（见文末「遗留缺口与已知限制」）。
 
 ## 1. 服务端零明文（§4.1、§4.7）
 
@@ -50,7 +50,7 @@
 - [x] 远程服务器强制 https（并由此推导 wss）：`ChatEngine.swift` `Config.isAllowedServerURL` 仅允许 `https://` 与回环 `http://127.0.0.1|localhost|[::1]`，否则抛出 `EngineError.insecureServerURL`；`APIClient.swift` 对 https 推导 `wss`。测试：`P1Tests.swift::testRemoteServerRequiresHTTPS`；`SettingsView.swift` 保存前校验并显示红字提示。
 - [x] 登录失败限流：按用户名 60 秒窗口最多 5 次失败，超限返回 429 `RATE_LIMITED`（`http.rs` `LOGIN_MAX_FAILURES = 5` / `LOGIN_WINDOW = 60s`）。测试：`server_test.rs::login_rate_limited_after_failures`。
 - [x] WS 单连接消息速率上限：10 秒窗口最多 30 条 `message.send`，超限回 `RATE_LIMITED`，不影响其他连接（`ws.rs` `MessageRate`）。测试：`server_test.rs::ws_message_rate_limited_per_connection`。
-- [ ] 注册与登录的 **IP 维度** 滑窗限流（spec §4.6 示例 10 次/分钟）未在服务端实现（见遗留缺口 1）。
+- [x] 登录/注册按 IP 与账号分别做 60 秒滑窗限流（每维最多 10 次，超限返回 429 `RATE_LIMITED`）：`state.rs` `SlidingWindow`、`http.rs` `check_auth_rate`（`AUTH_MAX_PER_WINDOW = 10` / `AUTH_WINDOW = 60s`，IP 取自连接对端地址 `ConnectInfo`）。测试：`server_test.rs::register_rate_limited_per_ip`、`state.rs::tests::sliding_window_limits_per_key_and_recovers_after_window`。
 
 ## 6. 篡改与密钥不出端（§4.7）
 
@@ -60,11 +60,11 @@
 
 ## 遗留缺口与已知限制
 
-1. **IP 维度限流未实现**：登录限流只按用户名计数，注册接口无频率限制。公网部署前应在反向代理层补齐按 IP 限流，或在 `http.rs` 增加基于 `ConnectInfo` 的滑窗。
-2. **分发签名**：当前为 ad-hoc 签名，无 Developer ID 证书与公证（需 Apple Developer 账号，已在 README 说明）。
-3. **元数据可见**：服务端可见通信关系、时间与密文长度；未实现 sealed sender 或分桶填充（spec §4.1 明确不隐藏）。
-4. **主密钥回退路径**：ad-hoc 签名下 Keychain 不可用时主密钥落 `dataDir/master.key`（0600），保护强度弱于 Keychain（spec §4.5 允许的回退）。
-5. **单设备身份**：不提供多设备/密钥备份，重装或换机后旧会话不可恢复（README 与登录页/设置页已提示）。
+1. **分发签名**：当前为 ad-hoc 签名，无 Developer ID 证书与公证（需 Apple Developer 账号，已在 README 说明）。
+2. **元数据可见**：服务端可见通信关系、时间与密文长度；未实现 sealed sender 或分桶填充（spec §4.1 明确不隐藏）。
+3. **主密钥回退路径**：ad-hoc 签名下 Keychain 不可用时主密钥落 `dataDir/master.key`（0600），保护强度弱于 Keychain（spec §4.5 允许的回退）。
+4. **单设备身份**：不提供多设备/密钥备份，重装或换机后旧会话不可恢复（README 与登录页/设置页已提示）。
+5. **IP 限流取对端地址**：`ConnectInfo` 记录的是 TCP 对端 IP；部署在反向代理后所有请求会共享代理 IP，需在代理层限流或让服务端信任受控的转发头（当前未实现）。
 
 ## 复验命令
 
