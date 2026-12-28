@@ -25,6 +25,35 @@ open dist/Echo.app
 
 `build-app.sh` rebuilds the xcframework automatically when it is missing or `crates/echo-crypto` has changed; `cargo run -p echo-server --release` runs the server standalone.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph App["Echo.app · SwiftUI · Swift 6"]
+        UI["EchoApp UI"]
+        Engine["EchoKit · ChatEngine"]
+        Crypto["CryptoService"]
+        Store[("SQLite<br/>AES-256-GCM columns")]
+        Keychain[("Keychain / 0600 master key")]
+        Net["WS + REST client"]
+        UI --> Engine
+        Engine --> Crypto
+        Engine --> Store
+        Engine --> Keychain
+        Engine --> Net
+    end
+
+    subgraph Rust["Rust workspace"]
+        FFI["echo-crypto<br/>vodozemac Olm · C ABI"]
+        Server["echo-server<br/>axum · SQLite · files/"]
+        Protocol["echo-protocol<br/>DTOs · shared fixtures"]
+        Server --- Protocol
+    end
+
+    Crypto -->|"C ABI JSON"| FFI
+    Net <-->|"JSON over WSS<br/>embedded sidecar on 127.0.0.1:4000"| Server
+```
+
 ## Layout
 
 ```
@@ -47,9 +76,3 @@ scripts/              XCFramework and Echo.app / Echo.dmg packaging
 - Single-device identity: no multi-device sync, key backup, or recovery; old sessions cannot be recovered after a reinstall or device change.
 - 1:1 conversations only; ad-hoc signing with no Developer ID or notarization.
 - Single-node SQLite server without TLS termination; remote deployments need an HTTPS/WSS reverse proxy and rate limiting at the proxy layer.
-
-## Docs
-
-- Design spec: `docs/superpowers/specs/2026-12-28-echo-macos-desktop-im-design.md`
-- Implementation plan: `docs/superpowers/plans/2026-12-28-echo-macos-implementation.md`
-- Security checklist: `docs/security-checklist.md` · Acceptance record: `docs/superpowers/acceptance/2026-12-28-m6-acceptance.md`
