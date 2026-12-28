@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -17,6 +17,35 @@ use crate::{auth, db};
 const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 // 比 MAX_FRAME_BYTES 留出额外余量；超限由 WebSocket 层直接断开
 const WS_MAX_MESSAGE: usize = 2 * 1024 * 1024;
+// 单连接 message.send 速率上限：10 秒窗口内最多 30 条
+const MESSAGE_RATE_WINDOW: Duration = Duration::from_secs(10);
+const MESSAGE_RATE_MAX: u32 = 30;
+
+struct MessageRate {
+    window_start: Instant,
+    count: u32,
+}
+
+impl MessageRate {
+    fn new() -> Self {
+        Self {
+            window_start: Instant::now(),
+            count: 0,
+        }
+    }
+
+    fn allow(&mut self) -> bool {
+        if self.window_start.elapsed() >= MESSAGE_RATE_WINDOW {
+            self.window_start = Instant::now();
+            self.count = 0;
+        }
+        if self.count >= MESSAGE_RATE_MAX {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
 
 pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
     ws.max_message_size(WS_MAX_MESSAGE)
@@ -63,7 +92,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         }
     };
     if frame.kind != "auth" {
-        let _ = tx.send(reply_err(&frame.id, "AUTH_REQUIRED", "first frame must be auth"));
+        let _ = tx.send(reply_err(
+            &frame.id,
+            "AUTH_REQUIRED",
+            "first frame must be auth",
+        ));
         drop(tx);
         let _ = writer.await;
         return;
@@ -71,7 +104,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let auth_data: AuthData = match serde_json::from_value(frame.data.clone()) {
         Ok(d) => d,
         Err(e) => {
-            let _ = tx.send(reply_err(&frame.id, "BAD_REQUEST", &format!("bad auth data: {e}")));
+            let _ = tx.send(reply_err(
+                &frame.id,
+                "BAD_REQUEST",
+                &format!("bad auth data: {e}"),
+            ));
             drop(tx);
             let _ = writer.await;
             return;
@@ -84,7 +121,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             .flatten()
     };
     let Some(uid) = uid else {
-        let _ = tx.send(reply_err(&frame.id, "AUTH_INVALID", "invalid or expired token"));
+        let _ = tx.send(reply_err(
+            &frame.id,
+            "AUTH_INVALID",
+            "invalid or expired token",
+        ));
         drop(tx);
         let _ = writer.await;
         return;
@@ -95,7 +136,13 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let was_online = {
         let mut online = state.online.lock().unwrap();
         let was = online.contains_key(&uid);
-        online.insert(uid.clone(), Conn { conn_id, tx: tx.clone() });
+        online.insert(
+            uid.clone(),
+            Conn {
+                conn_id,
+                tx: tx.clone(),
+            },
+        );
         was
     };
 
@@ -118,18 +165,26 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     }
     let _ = tx.send(reply_ok(
         &frame.id,
-        serde_json::to_value(AuthOkData { user: user.clone(), contacts: contacts.clone() }).unwrap(),
+        serde_json::to_value(AuthOkData {
+            user: user.clone(),
+            contacts: contacts.clone(),
+        })
+        .unwrap(),
     ));
 
     if !was_online {
         for c in &contacts {
             if c.online {
-                let ev = PresenceEvent { user_id: uid.clone(), online: true };
+                let ev = PresenceEvent {
+                    user_id: uid.clone(),
+                    online: true,
+                };
                 state.send_to_user(&c.id, event("presence", serde_json::to_value(ev).unwrap()));
             }
         }
     }
 
+    let mut message_rate = MessageRate::new();
     while let Some(msg) = stream.next().await {
         let text = match msg {
             Ok(Message::Text(t)) => t.to_string(),
@@ -145,9 +200,13 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 continue;
             }
         };
-        let out = match handle_command(&state, &uid, &frame) {
-            Ok(data) => reply_ok(&frame.id, data),
-            Err(e) => reply_err(&frame.id, e.code, &e.message),
+        let out = if frame.kind == "message.send" && !message_rate.allow() {
+            reply_err(&frame.id, "RATE_LIMITED", "too many messages, slow down")
+        } else {
+            match handle_command(&state, &uid, &frame) {
+                Ok(data) => reply_ok(&frame.id, data),
+                Err(e) => reply_err(&frame.id, e.code, &e.message),
+            }
         };
         if tx.send(out).is_err() {
             break;
@@ -170,7 +229,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             db::contacts_of(&conn, &uid).unwrap_or_default()
         };
         for c in contacts {
-            let ev = PresenceEvent { user_id: uid.clone(), online: false };
+            let ev = PresenceEvent {
+                user_id: uid.clone(),
+                online: false,
+            };
             state.send_to_user(&c.id, event("presence", serde_json::to_value(ev).unwrap()));
         }
     }
@@ -185,7 +247,10 @@ struct CmdErr {
 
 impl CmdErr {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
     fn bad(message: impl Into<String>) -> Self {
         Self::new("BAD_REQUEST", message)
@@ -230,13 +295,20 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
             let d: UserIdData = parse(frame)?;
             let conn = state.db.lock().unwrap();
             if !db::are_contacts(&conn, uid, &d.user_id).map_err(internal_err)? {
-                return Err(CmdErr::new("NOT_CONTACT", "you can only fetch keys of contacts"));
+                return Err(CmdErr::new(
+                    "NOT_CONTACT",
+                    "you can only fetch keys of contacts",
+                ));
             }
             let row = db::find_user_by_id(&conn, &d.user_id)
                 .map_err(internal_err)?
                 .ok_or_else(|| CmdErr::new("USER_NOT_FOUND", "user not found"))?;
-            let (Some(identity_key), Some(signing_key)) = (row.identity_key, row.signing_key) else {
-                return Err(CmdErr::new("KEY_NOT_FOUND", "contact has not published keys"));
+            let (Some(identity_key), Some(signing_key)) = (row.identity_key, row.signing_key)
+            else {
+                return Err(CmdErr::new(
+                    "KEY_NOT_FOUND",
+                    "contact has not published keys",
+                ));
             };
             let one_time_key = db::take_one_time_key(&conn, &d.user_id)
                 .map_err(internal_err)?
@@ -271,7 +343,10 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
             if let Some(mut me) = me_public {
                 me.online = true;
                 let ev = ContactEvent { user: me };
-                state.send_to_user(&d.user_id, event("contact.added", serde_json::to_value(ev).unwrap()));
+                state.send_to_user(
+                    &d.user_id,
+                    event("contact.added", serde_json::to_value(ev).unwrap()),
+                );
             }
             Ok(json!({ "contact": serde_json::to_value(target_public).unwrap() }))
         }
@@ -282,8 +357,13 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                 let conn = state.db.lock().unwrap();
                 db::remove_contact(&conn, uid, &d.user_id).map_err(internal_err)?;
             }
-            let ev = ContactRemovedEvent { user_id: uid.to_string() };
-            state.send_to_user(&d.user_id, event("contact.removed", serde_json::to_value(ev).unwrap()));
+            let ev = ContactRemovedEvent {
+                user_id: uid.to_string(),
+            };
+            state.send_to_user(
+                &d.user_id,
+                event("contact.removed", serde_json::to_value(ev).unwrap()),
+            );
             Ok(json!({ "ok": true }))
         }
 
@@ -367,9 +447,16 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                     envelope: d.envelope,
                     created_at,
                 };
-                state.send_to_user(&d.to, event("message.new", serde_json::to_value(ev).unwrap()));
+                state.send_to_user(
+                    &d.to,
+                    event("message.new", serde_json::to_value(ev).unwrap()),
+                );
             }
-            Ok(serde_json::to_value(SendReply { message_id, created_at }).unwrap())
+            Ok(serde_json::to_value(SendReply {
+                message_id,
+                created_at,
+            })
+            .unwrap())
         }
 
         "sync" => {
@@ -377,7 +464,8 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
             let after_id = d.after_id.unwrap_or(0).max(0);
             let limit = d.limit.unwrap_or(50).clamp(1, 200) as i64;
             let conn = state.db.lock().unwrap();
-            let mut messages = db::messages_after(&conn, uid, after_id, limit + 1).map_err(internal_err)?;
+            let mut messages =
+                db::messages_after(&conn, uid, after_id, limit + 1).map_err(internal_err)?;
             let has_more = messages.len() as i64 > limit;
             messages.truncate(limit as usize);
             Ok(serde_json::to_value(SyncReply { messages, has_more }).unwrap())
@@ -399,7 +487,10 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                     up_to_id: d.up_to_id,
                     by: uid.to_string(),
                 };
-                state.send_to_user(&peer, event("message.read", serde_json::to_value(ev).unwrap()));
+                state.send_to_user(
+                    &peer,
+                    event("message.read", serde_json::to_value(ev).unwrap()),
+                );
             }
             Ok(serde_json::to_value(ReadReply { updated }).unwrap())
         }
@@ -408,7 +499,9 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
             let d: TypingData = parse(frame)?;
             let deliver = {
                 let conn = state.db.lock().unwrap();
-                let exists = db::find_user_by_id(&conn, &d.to).map_err(internal_err)?.is_some();
+                let exists = db::find_user_by_id(&conn, &d.to)
+                    .map_err(internal_err)?
+                    .is_some();
                 let blocked = if exists {
                     db::is_blocked(&conn, uid, &d.to).map_err(internal_err)?
                 } else {
@@ -417,7 +510,10 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                 exists && !blocked
             };
             if deliver {
-                let ev = TypingEvent { from: uid.to_string(), active: d.active };
+                let ev = TypingEvent {
+                    from: uid.to_string(),
+                    active: d.active,
+                };
                 state.send_to_user(&d.to, event("typing", serde_json::to_value(ev).unwrap()));
             }
             Ok(json!({ "ok": true }))
@@ -468,8 +564,14 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                 }
             }
             let conn = state.db.lock().unwrap();
-            db::update_profile(&conn, uid, display_name, d.avatar.as_deref(), d.signature.as_deref())
-                .map_err(internal_err)?;
+            db::update_profile(
+                &conn,
+                uid,
+                display_name,
+                d.avatar.as_deref(),
+                d.signature.as_deref(),
+            )
+            .map_err(internal_err)?;
             let mut user = db::find_user_by_id(&conn, uid)
                 .map_err(internal_err)?
                 .ok_or_else(|| CmdErr::new("USER_NOT_FOUND", "user not found"))?

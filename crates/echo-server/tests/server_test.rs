@@ -34,7 +34,11 @@ async fn start_server() -> TestServer {
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    TestServer { addr, _dir: dir, handle }
+    TestServer {
+        addr,
+        _dir: dir,
+        handle,
+    }
 }
 
 fn ureq_result(result: Result<ureq::Response, ureq::Error>) -> (u16, Value) {
@@ -137,7 +141,8 @@ async fn register(addr: &str, username: &str) -> (String, Value) {
     )
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct WsClient {
     ws: Ws,
@@ -150,7 +155,11 @@ impl WsClient {
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
             .await
             .unwrap();
-        Self { ws, events: Vec::new(), id_counter: 0 }
+        Self {
+            ws,
+            events: Vec::new(),
+            id_counter: 0,
+        }
     }
 
     async fn send_raw(&mut self, text: &str) {
@@ -463,15 +472,21 @@ async fn keys_publish_and_fetch_consumes_otks() {
         .await;
     assert_eq!(published["otk_count"], 2);
 
-    let bundle1 = alice.request_ok("keys.fetch", json!({"user_id": bob_user})).await;
+    let bundle1 = alice
+        .request_ok("keys.fetch", json!({"user_id": bob_user}))
+        .await;
     assert_eq!(bundle1["identity_key"], "bob-ik");
     assert_eq!(bundle1["signing_key"], "bob-sk");
     assert_eq!(bundle1["one_time_key"], "k1");
 
-    let bundle2 = alice.request_ok("keys.fetch", json!({"user_id": bob_user})).await;
+    let bundle2 = alice
+        .request_ok("keys.fetch", json!({"user_id": bob_user}))
+        .await;
     assert_eq!(bundle2["one_time_key"], "k2");
 
-    let code = alice.request_err("keys.fetch", json!({"user_id": bob_user})).await;
+    let code = alice
+        .request_err("keys.fetch", json!({"user_id": bob_user}))
+        .await;
     assert_eq!(code, "OTK_EXHAUSTED");
 }
 
@@ -535,7 +550,9 @@ async fn message_send_events_idempotency_read_and_sync() {
     assert_eq!(dup["message_id"], msg_id);
     bob.expect_no_event("message.new", 200).await;
 
-    let sync = bob.request_ok("sync", json!({"after_id": 0, "limit": 10})).await;
+    let sync = bob
+        .request_ok("sync", json!({"after_id": 0, "limit": 10}))
+        .await;
     let messages = sync["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["id"], msg_id);
@@ -545,22 +562,77 @@ async fn message_send_events_idempotency_read_and_sync() {
 
     let conv = format!(
         "{}:{}",
-        std::cmp::min(alice_user["id"].as_str().unwrap(), bob_user["id"].as_str().unwrap()),
-        std::cmp::max(alice_user["id"].as_str().unwrap(), bob_user["id"].as_str().unwrap())
+        std::cmp::min(
+            alice_user["id"].as_str().unwrap(),
+            bob_user["id"].as_str().unwrap()
+        ),
+        std::cmp::max(
+            alice_user["id"].as_str().unwrap(),
+            bob_user["id"].as_str().unwrap()
+        )
     );
     let read = bob
-        .request_ok("message.read", json!({"conversation_id": conv, "up_to_id": msg_id}))
+        .request_ok(
+            "message.read",
+            json!({"conversation_id": conv, "up_to_id": msg_id}),
+        )
         .await;
     assert_eq!(read["updated"], 1);
     let read_ev = alice.wait_event("message.read").await;
     assert_eq!(read_ev["data"]["up_to_id"], msg_id);
     assert_eq!(read_ev["data"]["by"], bob_user["id"]);
 
-    let sync2 = bob.request_ok("sync", json!({"after_id": 0, "limit": 10})).await;
+    let sync2 = bob
+        .request_ok("sync", json!({"after_id": 0, "limit": 10}))
+        .await;
     assert!(sync2["messages"][0]["read_at"].is_i64());
 
-    let sync3 = bob.request_ok("sync", json!({"after_id": msg_id, "limit": 10})).await;
+    let sync3 = bob
+        .request_ok("sync", json!({"after_id": msg_id, "limit": 10}))
+        .await;
     assert_eq!(sync3["messages"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_message_rate_limited_per_connection() {
+    let srv = start_server().await;
+    let (alice_token, _) = register(&srv.addr, "alice").await;
+    let (_, bob_user) = register(&srv.addr, "bob").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+    alice
+        .request_ok("contacts.add", json!({"user_id": bob_user["id"]}))
+        .await;
+    for i in 0..30 {
+        alice
+            .request_ok(
+                "message.send",
+                json!({"client_msg_id": format!("c-{i}"), "to": bob_user["id"], "envelope_kind": "olm", "envelope": "ENV"}),
+            )
+            .await;
+    }
+    let code = alice
+        .request_err(
+            "message.send",
+            json!({"client_msg_id": "c-over", "to": bob_user["id"], "envelope_kind": "olm", "envelope": "ENV"}),
+        )
+        .await;
+    assert_eq!(code, "RATE_LIMITED");
+
+    // 限流只约束发起洪泛的那条连接
+    let (carol_token, _) = register(&srv.addr, "carol").await;
+    let mut carol = WsClient::connect(&srv.addr).await;
+    carol.auth(&carol_token).await;
+    carol
+        .request_ok("contacts.add", json!({"user_id": bob_user["id"]}))
+        .await;
+    let sent = carol
+        .request_ok(
+            "message.send",
+            json!({"client_msg_id": "c-c1", "to": bob_user["id"], "envelope_kind": "olm", "envelope": "ENV"}),
+        )
+        .await;
+    assert!(sent["message_id"].as_i64().unwrap() > 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -635,7 +707,8 @@ async fn typing_and_blocking() {
     assert_eq!(ev["data"]["from"], alice_id);
     assert_eq!(ev["data"]["active"], true);
 
-    bob.request_ok("block.add", json!({"user_id": alice_id})).await;
+    bob.request_ok("block.add", json!({"user_id": alice_id}))
+        .await;
     let blocks = bob.request_ok("blocks.list", json!({})).await;
     assert_eq!(blocks["user_ids"], json!([alice_id]));
 
@@ -647,7 +720,8 @@ async fn typing_and_blocking() {
         .await;
     assert_eq!(code, "BLOCKED");
 
-    bob.request_ok("block.remove", json!({"user_id": alice_id})).await;
+    bob.request_ok("block.remove", json!({"user_id": alice_id}))
+        .await;
     alice
         .request_ok(
             "message.send",
@@ -668,22 +742,31 @@ async fn profile_update_and_users_search() {
     bob.auth(&bob_token).await;
 
     let updated = alice
-        .request_ok("profile.update", json!({"display_name": "Alice Wonder", "signature": "hi"}))
+        .request_ok(
+            "profile.update",
+            json!({"display_name": "Alice Wonder", "signature": "hi"}),
+        )
         .await;
     assert_eq!(updated["display_name"], "Alice Wonder");
     assert_eq!(updated["signature"], "hi");
     assert_eq!(updated["online"], true);
 
-    let found = bob.request_ok("users.search", json!({"query": "wonder"})).await;
+    let found = bob
+        .request_ok("users.search", json!({"query": "wonder"}))
+        .await;
     let users = found["users"].as_array().unwrap();
     assert_eq!(users.len(), 1);
     assert_eq!(users[0]["username"], "alice");
     assert_eq!(users[0]["online"], true);
 
-    let found = bob.request_ok("users.search", json!({"query": "bob"})).await;
+    let found = bob
+        .request_ok("users.search", json!({"query": "bob"}))
+        .await;
     assert_eq!(found["users"].as_array().unwrap().len(), 0);
 
-    let empty = bob.request_ok("users.search", json!({"query": "   "})).await;
+    let empty = bob
+        .request_ok("users.search", json!({"query": "   "}))
+        .await;
     assert_eq!(empty["users"].as_array().unwrap().len(), 0);
 }
 
