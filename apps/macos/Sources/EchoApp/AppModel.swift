@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Observation
 import EchoKit
 
@@ -7,6 +8,7 @@ extension Notification.Name {
     static let echoAddContact = Notification.Name("echo.addContact")
     static let echoFocusSearch = Notification.Name("echo.focusSearch")
     static let echoSelectTab = Notification.Name("echo.selectTab")
+    static let echoOpenConversation = Notification.Name("echo.openConversation")
 }
 
 @MainActor
@@ -16,7 +18,7 @@ final class AppModel {
 
     private(set) var engine: ChatEngine?
     private(set) var bootError: String?
-    private(set) var isBooting = true
+    private(set) var isBooting = false
     private(set) var serverURLString: String
 
     private var bootTask: Task<Void, Never>?
@@ -41,12 +43,14 @@ final class AppModel {
     }
 
     func boot() {
-        bootTask?.cancel()
+        guard !isBooting else { return }
         bootError = nil
         isBooting = true
+        let previous = engine
         engine = nil
         let url = serverURL
         bootTask = Task { [weak self] in
+            await previous?.shutdown()
             do {
                 let config = ChatEngine.Config(serverURL: url, dataDir: Self.dataDir)
                 let engine = try ChatEngine(config: config)
@@ -63,7 +67,7 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 self?.activateNotificationsIfNeeded()
                 engine.onIncomingMessage = { [weak self] message in
-                    self?.presentIncoming(message, contacts: engine.contacts)
+                    self?.presentIncoming(message)
                 }
                 self?.engine = engine
                 _ = await engine.restoreSession()
@@ -82,6 +86,16 @@ final class AppModel {
         boot()
     }
 
+    func logout() async {
+        Self.clearTemporaryAttachments()
+        await engine?.logout()
+    }
+
+    func openConversation(_ peerId: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        engine?.openConversation(peerId: peerId)
+    }
+
     private func activateNotificationsIfNeeded() {
         guard !notificationsActivated else { return }
         notifications.activate()
@@ -94,7 +108,8 @@ final class AppModel {
         sidecarProcess = nil
     }
 
-    private func presentIncoming(_ message: StoredMessage, contacts: [UserPublic]) {
+    private func presentIncoming(_ message: StoredMessage) {
+        let contacts = engine?.contacts ?? []
         let name = contacts.first { $0.id == message.peerId }?.displayName ?? "新消息"
         notifications.present(
             message,
@@ -103,8 +118,15 @@ final class AppModel {
         )
     }
 
+    /// 打开附件时落盘的明文临时目录，登出时清掉
+    static func clearTemporaryAttachments() {
+        try? FileManager.default.removeItem(
+            at: FileManager.default.temporaryDirectory.appendingPathComponent("EchoAttachments", isDirectory: true)
+        )
+    }
+
     static func isLocal(_ url: URL) -> Bool {
-        guard let host = url.host else { return false }
+        guard let host = url.host?.lowercased() else { return false }
         return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 

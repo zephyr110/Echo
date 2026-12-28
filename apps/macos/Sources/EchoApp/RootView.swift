@@ -14,7 +14,7 @@ struct RootView: View {
                 } else if engine.phase == .loggedOut {
                     LoginView(engine: engine)
                 } else {
-                    ConnectingView()
+                    ConnectingView(engine: engine)
                 }
             } else if let error = model.bootError {
                 ContentUnavailableView {
@@ -32,6 +32,13 @@ struct RootView: View {
         .onChange(of: appearance, initial: true) { _, value in
             Self.applyAppearance(value)
         }
+        .onChange(of: totalUnread, initial: true) { _, count in
+            NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+        }
+    }
+
+    private var totalUnread: Int {
+        model.engine?.conversations.reduce(0) { $0 + $1.unreadCount } ?? 0
     }
 
     static func applyAppearance(_ value: String) {
@@ -44,12 +51,31 @@ struct RootView: View {
 }
 
 struct ConnectingView: View {
+    let engine: ChatEngine
+
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             ProgressView()
             Text("正在连接服务器…")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            if let error = engine.lastError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+            HStack(spacing: 10) {
+                Button("重试") {
+                    Task { await engine.retryConnection() }
+                }
+                .buttonStyle(.borderedProminent)
+                Button("退出登录") {
+                    Task { await AppModel.shared.logout() }
+                }
+                .buttonStyle(.bordered)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -74,12 +100,5 @@ struct MainView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .onChange(of: totalUnread, initial: true) { _, count in
-            NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
-        }
-    }
-
-    private var totalUnread: Int {
-        engine.conversations.reduce(0) { $0 + $1.unreadCount }
     }
 }

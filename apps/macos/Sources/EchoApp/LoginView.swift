@@ -102,7 +102,7 @@ struct LoginView: View {
                 .onSubmit { submit() }
 
             if mode == .register {
-                Text("用户名 3–20 位字母、数字或下划线；密码至少 6 位。")
+                Text("用户名 3–20 位字母、数字或下划线；密码 6–72 位。")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,7 +140,9 @@ struct LoginView: View {
     }
 
     private var canSubmit: Bool {
-        username.trimmingCharacters(in: .whitespaces).count >= 3 && password.count >= 6
+        let passwordBytes = password.utf8.count
+        return username.trimmingCharacters(in: .whitespaces).count >= 3
+            && passwordBytes >= 6 && passwordBytes <= 72
     }
 
     private func submit() {

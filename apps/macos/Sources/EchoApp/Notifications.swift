@@ -37,6 +37,7 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         content.title = peerName
         content.body = previewEnabled ? message.payload.preview : "新消息"
         content.sound = .default
+        content.userInfo = ["peer_id": message.peerId]
         let request = UNNotificationRequest(identifier: message.clientMsgId, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
@@ -46,5 +47,16 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         [.banner, .sound]
+    }
+
+    /// 点按通知直接打开对应会话
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard let peerId = response.notification.request.content.userInfo["peer_id"] as? String else { return }
+        await MainActor.run {
+            AppModel.shared.openConversation(peerId)
+        }
     }
 }

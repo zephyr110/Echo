@@ -59,11 +59,11 @@ struct ProfileView: View {
         .confirmationDialog("退出当前账号？", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
                 dismiss()
-                Task { @MainActor in await engine.logout() }
+                Task { @MainActor in await AppModel.shared.logout() }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("本机的消息与密钥将被清除。")
+            Text("本机的消息与本地缓存将被清除；加密身份保留在本机，重新登录后安全码不变。")
         }
     }
 

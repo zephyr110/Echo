@@ -9,6 +9,7 @@ struct ComposerView: View {
     @State private var text = ""
     @State private var editorHeight: CGFloat = 34
     @State private var sending = false
+    @State private var errorText: String?
     @State private var typingTask: Task<Void, Never>?
     @State private var draftTask: Task<Void, Never>?
     /// 正在回填草稿时吞掉一次 onChange(of: text)，不触发输入中提示与再次保存
@@ -19,51 +20,56 @@ struct ComposerView: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Button(action: pickAttachments) {
-                Image(systemName: "paperclip")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 34)
-                    .contentShape(Rectangle())
+        VStack(spacing: 0) {
+            if let errorText {
+                errorBar(errorText)
             }
-            .buttonStyle(.plain)
-            .help("发送图片或文件")
-            .accessibilityLabel("添加附件")
-
-            ZStack(alignment: .topLeading) {
-                GrowingTextView(text: $text, height: $editorHeight, onSend: send)
-                    .frame(height: editorHeight)
-                if text.isEmpty {
-                    Text("发送消息…")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, 9)
-                        .padding(.top, 6)
-                        .allowsHitTesting(false)
+            HStack(alignment: .bottom, spacing: 8) {
+                Button(action: pickAttachments) {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 34)
+                        .contentShape(Rectangle())
                 }
-            }
-            .padding(.vertical, 2)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(.separator.opacity(0.6), lineWidth: 1)
-            )
+                .buttonStyle(.plain)
+                .help("发送图片或文件")
+                .accessibilityLabel("添加附件")
 
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                ZStack(alignment: .topLeading) {
+                    GrowingTextView(text: $text, height: $editorHeight, onSend: send)
+                        .frame(height: editorHeight)
+                    if text.isEmpty {
+                        Text("发送消息…")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.tertiary)
+                            .padding(.leading, 9)
+                            .padding(.top, 6)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(.vertical, 2)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(.separator.opacity(0.6), lineWidth: 1)
+                )
+
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .help("发送（Return）")
+                .accessibilityLabel("发送")
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .help("发送（Return）")
-            .accessibilityLabel("发送")
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.bar)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
         .onAppear { restoreDraft(for: peerId) }
         .onChange(of: text) { _, value in
             if pendingRestore == value {
@@ -78,13 +84,33 @@ struct ComposerView: View {
             typingTask?.cancel()
             draftTask?.cancel()
             flushDraft(for: oldPeer)
-            sendTyping(false)
+            engine.setTyping(false, to: oldPeer)
+            errorText = nil
             restoreDraft(for: newPeer)
         }
         .onDisappear {
+            typingTask?.cancel()
             draftTask?.cancel()
             flushDraft(for: peerId)
         }
+    }
+
+    private func errorBar(_ message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text(message)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button("好") { errorText = nil }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .foregroundStyle(.red)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.08))
     }
 
     private func send() {
@@ -92,13 +118,18 @@ struct ComposerView: View {
         let outgoing = text.trimmingCharacters(in: .whitespacesAndNewlines)
         text = ""
         sending = true
+        errorText = nil
         typingTask?.cancel()
         draftTask?.cancel()
         engine.saveDraft("", for: peerId)
         sendTyping(false)
         Task { @MainActor in
             defer { sending = false }
-            _ = try? await engine.sendText(outgoing, to: peerId)
+            do {
+                _ = try await engine.sendText(outgoing, to: peerId)
+            } catch {
+                errorText = error.localizedDescription
+            }
         }
     }
 
@@ -108,9 +139,15 @@ struct ComposerView: View {
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
+        errorText = nil
         Task { @MainActor in
             for url in urls {
-                _ = try? await engine.sendAttachment(url, to: peerId)
+                do {
+                    _ = try await engine.sendAttachment(url, to: peerId)
+                } catch {
+                    errorText = error.localizedDescription
+                    break
+                }
             }
         }
     }

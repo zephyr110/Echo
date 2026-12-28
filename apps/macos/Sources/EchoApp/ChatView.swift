@@ -8,6 +8,7 @@ struct ChatView: View {
 
     @State private var showInfo = false
     @State private var isDropTargeted = false
+    @State private var errorText: String?
 
     private var peer: UserPublic? {
         engine.contacts.first { $0.id == peerId }
@@ -33,6 +34,9 @@ struct ChatView: View {
                     onReview: { showInfo = true },
                     onDismiss: { engine.acknowledgeIdentityWarning(peerId: peerId) }
                 )
+            }
+            if let errorText {
+                AttachmentErrorBanner(text: errorText) { self.errorText = nil }
             }
             MessageListView(engine: engine, peerId: peerId, messages: messages, isTyping: isTyping)
             Divider()
@@ -61,16 +65,23 @@ struct ChatView: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
+            guard !isBlocked else { return false }
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty else { return false }
+            errorText = nil
             Task { @MainActor in
                 for url in files {
-                    _ = try? await engine.sendAttachment(url, to: peerId)
+                    do {
+                        _ = try await engine.sendAttachment(url, to: peerId)
+                    } catch {
+                        errorText = error.localizedDescription
+                        break
+                    }
                 }
             }
             return true
         } isTargeted: { targeted in
-            isDropTargeted = targeted
+            isDropTargeted = targeted && !isBlocked
         }
         .navigationTitle(peer?.displayName ?? "会话")
         .toolbar {
@@ -101,6 +112,7 @@ struct ChatView: View {
             }
         }
         .task(id: peerId) {
+            errorText = nil
             await engine.markRead(peerId: peerId)
         }
     }
@@ -124,6 +136,28 @@ private struct IdentityWarningBanner: View {
             Button("查看安全码", action: onReview)
                 .controlSize(.small)
             Button("知道了", action: onDismiss)
+                .controlSize(.small)
+        }
+        .font(.callout)
+        .foregroundStyle(.red)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.red.opacity(0.1))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+private struct AttachmentErrorBanner: View {
+    let text: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text(text)
+                .lineLimit(2)
+            Spacer()
+            Button("好", action: onDismiss)
                 .controlSize(.small)
         }
         .font(.callout)

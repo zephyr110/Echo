@@ -20,6 +20,7 @@ struct SidebarView: View {
 
     @State private var tab: SidebarTab = .chats
     @State private var searchText = ""
+    @State private var messageResults: [StoredMessage] = []
     @State private var showNewChat = false
     @State private var showProfile = false
     @FocusState private var searchFocused: Bool
@@ -84,6 +85,16 @@ struct SidebarView: View {
             if let selected = note.object as? SidebarTab {
                 tab = selected
             }
+        }
+        .task(id: searchText) {
+            let query = searchText.trimmingCharacters(in: .whitespaces)
+            guard !query.isEmpty else {
+                messageResults = []
+                return
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            messageResults = Array(engine.searchMessages(query).prefix(30))
         }
     }
 
@@ -188,11 +199,6 @@ struct SidebarView: View {
             let preview = summary.lastMessage?.payload.preview.lowercased() ?? ""
             return name.contains(query) || username.contains(query) || preview.contains(query)
         }
-    }
-
-    private var messageResults: [StoredMessage] {
-        guard isSearching else { return [] }
-        return Array(engine.searchMessages(searchText).prefix(30))
     }
 
     private func peer(for id: String) -> UserPublic? {
