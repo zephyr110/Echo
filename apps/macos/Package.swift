@@ -9,7 +9,8 @@ let package = Package(
         .executable(name: "EchoApp", targets: ["EchoApp"]),
     ],
     targets: [
-        .target(name: "EchoKit"),
+        .binaryTarget(name: "CEchoCrypto", path: "Vendor/CEchoCrypto.xcframework"),
+        .target(name: "EchoKit", dependencies: ["CEchoCrypto"]),
         .executableTarget(name: "EchoApp", dependencies: ["EchoKit"]),
         .testTarget(name: "EchoKitTests", dependencies: ["EchoKit"]),
     ],

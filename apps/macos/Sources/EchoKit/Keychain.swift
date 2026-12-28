@@ -1,0 +1,110 @@
+import Foundation
+import Security
+
+public struct KeychainError: Error, LocalizedError, Equatable {
+    public let message: String
+
+    public var errorDescription: String? { message }
+}
+
+/// 主密钥与会话 token 的持久化：优先 Keychain，失败回退 0600 文件（ad-hoc 签名等无 Keychain 访问的场景）。
+public struct KeychainStore: Sendable {
+    public let service: String
+    public let fallbackURL: URL
+    public let useSecurityFramework: Bool
+
+    public init(service: String, fallbackURL: URL, useSecurityFramework: Bool = true) {
+        self.service = service
+        self.fallbackURL = fallbackURL
+        self.useSecurityFramework = useSecurityFramework
+    }
+
+    public func loadOrCreateMasterKey() throws -> Data {
+        if let existing = try loadMasterKey() { return existing }
+        let key = try AESGCMBox.randomBytes(32)
+        try storeMasterKey(key)
+        return key
+    }
+
+    public func loadMasterKey() throws -> Data? {
+        if useSecurityFramework, let data = readKeychain(account: "master_key") { return data }
+        return try? Data(contentsOf: fallbackURL)
+    }
+
+    public func storeMasterKey(_ key: Data) throws {
+        if useSecurityFramework, writeKeychain(account: "master_key", data: key) { return }
+        try writeFile(key, to: fallbackURL)
+    }
+
+    public func loadToken() -> String? {
+        if useSecurityFramework, let data = readKeychain(account: "session_token") {
+            return String(data: data, encoding: .utf8)
+        }
+        guard let data = try? Data(contentsOf: tokenURL) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func storeToken(_ token: String) throws {
+        let data = Data(token.utf8)
+        if useSecurityFramework, writeKeychain(account: "session_token", data: data) { return }
+        try writeFile(data, to: tokenURL)
+    }
+
+    public func deleteToken() {
+        if useSecurityFramework { deleteKeychain(account: "session_token") }
+        try? FileManager.default.removeItem(at: tokenURL)
+    }
+
+    private var tokenURL: URL {
+        fallbackURL.deletingLastPathComponent()
+            .appendingPathComponent(fallbackURL.lastPathComponent + ".token")
+    }
+
+    private func keychainQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    private func readKeychain(account: String) -> Data? {
+        var query = keychainQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        return item as? Data
+    }
+
+    private func writeKeychain(account: String, data: Data) -> Bool {
+        SecItemDelete(keychainQuery(account: account) as CFDictionary)
+        var add = keychainQuery(account: account)
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func deleteKeychain(account: String) {
+        SecItemDelete(keychainQuery(account: account) as CFDictionary)
+    }
+
+    private func writeFile(_ data: Data, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        guard FileManager.default.createFile(
+            atPath: url.path,
+            contents: data,
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            throw KeychainError(message: "failed to write \(url.lastPathComponent)")
+        }
+    }
+}
