@@ -1,0 +1,55 @@
+# Echo M6 性能与验收记录
+
+- 日期：2026-12-28
+- 代码基线：`a6e3479`（本条记录随后的文档提交不改变代码）
+- 测量机器：Apple M5 / 24 GB / macOS 27.2.1 (26B131) / Xcode 27.3 / rustc 1.101.0 / Swift 6.4.4
+- 对照：`docs/superpowers/specs/2026-12-28-echo-macos-desktop-im-design.md` §8（性能目标）、§9（质量门禁）、§10（M6）
+
+## 1. 性能目标对照（§8）
+
+| 指标 | 目标 | 实测 | 结论 |
+|---|---|---|---|
+| 冷启动 → 可交互 | ≤ 0.6 s 目标 / ≤ 1.0 s 硬线 | `open dist/Echo.app` 到内嵌 echo-server `/api/health` 首次 200：**1.373 s / 0.217 s / 0.194 s**（3 次；第 1 次为重打包后首次启动，系统文件缓存冷） | 热启动 0.19–0.22 s 达标；首启 1.37 s 超硬线（口径见下） |
+| 空闲内存（仅侧栏） | ≤ 80 MB phys_footprint | EchoApp **31.0 MB**（run2/3；首启 39.0 MB）；sidecar 1.9–2.0 MB | ✅ |
+| 1 万条消息会话内存 | ≤ 180 MB | 未测 | ⚠️ 未测 |
+| 列表滚动 | 无 > 16 ms 卡顿（hitch ratio < 1%） | 未测 | ⚠️ 未测 |
+| 发送 → 回显往返（本机） | ≤ 50 ms p95 | **p50 2.60 ms / p95 6.51 ms / max 10.49 ms**（n=48，mean 3.13 ms） | ✅ |
+| 加解密单条 | ≤ 5 ms | encrypt **p95 0.061 ms**（mean 0.040，max 0.074）；decrypt **p95 0.023 ms**（mean 0.021，max 0.024），n=2000 | ✅ |
+| echo-server RSS 空闲 | ≤ 20 MB | **4.9 MB** | ✅ |
+| echo-server RSS 100 并发连接 | ≤ 40 MB | **37.8 MB**（100 个独立账号各 1 条已认证 WS 连接） | ✅ |
+| 安装包 | ≤ 25 MB（dmg） | **8.8 MB** `dist/Echo.app`（未打 dmg，见偏差） | ✅ |
+
+### 测量口径与备注
+
+- **冷启动**：`open dist/Echo.app` 后每 10 ms 轮询 `http://127.0.0.1:4000/api/health`，首次返回 200 即计时结束。该口径是「应用进程已启动并拉起内嵌 sidecar 就绪」，不是 Instruments App Launch 对首帧可点击的精确测量；未引入 Instruments signpost。退出统一用 AppleScript quit，3 次均优雅退出、sidecar 随之结束。
+- **空闲内存**：`/usr/bin/footprint -p <pid>` 的 `phys_footprint`，启动 3 s 后采样。EchoApp 首次 39.0 MB，后两次均为 31.0 MB。
+- **发送 → 回显往返**：临时 XCTest（测完即删，未入库）在 release 构建的 EchoKit 客户端 + release `echo-server` 上跑：`alice.sendText` 发出后 0.5 ms 轮询，直到 `bob` 侧解密落库并把消息更新到 `@Observable` 状态（含一次 Olm 加密、服务端落库转发、一次解密与本地加密入库）。受单连接 30 条/10 秒限流约束，分两批各 24 条，批间等待 11 s 不计入计时；测量含 0.5 ms 轮询粒度。
+- **加解密单条**：临时 `cargo run --release -p echo-crypto --example bench_crypto`（测完即删，未入库），走 `echo_crypto::dispatch` 的完整 JSON 调用路径，含会话 pickle 序列化/反序列化；2000 条连续加密再顺序解密。
+- **echo-server RSS**：`ps -o rss=`（KB → MB）。空闲指 release `echo-server` 无连接、无数据；并发指同一进程上 100 个独立账号通过标准库手写的 WS 客户端完成 `auth` 后各持一条连接，1 s 后采样。达线但余量仅 2.2 MB，真实负载（群发事件、附件等）需另行压测。
+- **安装包**：`du -sh dist/Echo.app`，含 AppIcon.icns（211 KB）与内嵌 echo-server；使用 ad-hoc 签名。
+
+## 2. 未测项说明
+
+- **1 万条消息会话内存**：需先预置 1 万条消息数据与 Instruments 会话，本轮未做。
+- **列表滚动卡顿**：SwiftPM 工程无 XCUITest 目标，Instruments Animation Hitches 需人工在 GUI 会话中采集，本轮未做。
+
+两项都应在后续发布前用 Instruments 补测，本记录不作达标声明。
+
+## 3. 测试与质量门禁（§9）
+
+| 项目 | 结果 |
+|---|---|
+| `cargo fmt --check` | 干净 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 零告警 |
+| `cargo test --workspace` | **28 通过**：echo-crypto 8、echo-protocol 4、echo-server 集成 16（server_test 15 + e2e_encrypted 1） |
+| `swift test`（apps/macos） | **31 通过** |
+| CI（`.github/workflows/ci.yml`） | rust job：fmt --check / clippy -D warnings / cargo test；swift job：xcframework 构建 / cargo build echo-server / swift build / swift test；push 仅 `master`，PR 走 `pull_request`（消除同分支双跑）。PR #9 run [52255209905](https://github.com/zephyr110/Echo/actions/runs/52255209905)（提交 `a6e3479`）：rust ✅、swift ✅ |
+| 安全评审清单（`docs/security-checklist.md`） | 已签核；4 项回退/缺口与 1 项未实现（IP 维度限流）已列明 |
+
+## 4. 与规格的偏差
+
+- **加密 FFI**：用手写 C ABI（`echo_crypto_call` / `echo_crypto_free`，JSON 载荷）替代 UniFFI；xcframework 由 `scripts/build-crypto-xcframework.sh` 生成。
+- **本地数据库**：用系统 `SQLite3` C API 替代 GRDB。
+- **UI 测试**：SwiftPM 工程无 Xcode 工程与 XCUITest 冒烟，交互验证以 Swift Testing/XCTest 集成测试 + 手工验收为准。
+- **打包**：交付 `dist/Echo.app`（`scripts/build-app.sh`），未生成 dmg；签名是 ad-hoc，无 Developer ID 与公证（需 Apple 账号）。
+- **图标**：由 `scripts/make-icon.swift` 程序化绘制（蓝色渐变圆角方块 + 白色双气泡 SF Symbol），`build-app.sh` 经 `iconutil` 打包 `AppIcon.icns`。
