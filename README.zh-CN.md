@@ -1,0 +1,55 @@
+# Echo
+
+[English](README.md)
+
+端到端加密的 macOS 桌面即时通讯应用：原生 SwiftUI 客户端 + Rust 服务端 + Olm (vodozemac) E2EE。
+
+## 特性
+
+- **端到端加密**：文本走 Olm 双棘轮，图片/文件逐文件随机密钥 AES-256-GCM；服务器只存公钥、密文信封与密文附件。
+- **原生体验**：SwiftUI（macOS 15+，Apple Design），深浅色、未读角标、本地通知、正在输入、已读回执、发送失败重试、草稿、本地搜索。
+- **加密附件**：图片预览与文件卡片，点按打开、右键另存为、拖拽发送（单文件 25 MB）。
+- **隐私控制**：12 组 5 位数字安全码核对、对方身份密钥变化警示、屏蔽/解除屏蔽。
+- **两种部署**：内置 `echo-server`（`127.0.0.1:4000`，数据全在本机），或在设置中连接远程服务器。
+
+## 快速开始
+
+需要 macOS 15+、Xcode 16+（Swift 6）与 Rust stable。
+
+```bash
+cargo test --workspace                  # Rust 测试
+(cd apps/macos && swift test)           # 客户端测试（含真实服务端集成测试）
+./scripts/build-app.sh                  # 打包 dist/Echo.app 与 dist/Echo.dmg
+open dist/Echo.app
+```
+
+`build-app.sh` 会在 xcframework 缺失或 `crates/echo-crypto` 有更新时自动重建；`cargo run -p echo-server --release` 可单独启动服务端。
+
+## 结构
+
+```
+crates/echo-protocol  线协议 DTO 与共享 fixtures
+crates/echo-crypto    E2EE（vodozemac Olm）+ C ABI
+crates/echo-server    axum + SQLite 服务端
+apps/macos            SwiftUI 客户端（EchoKit 服务层 + EchoApp 界面）
+scripts/              XCFramework 与 Echo.app / Echo.dmg 打包
+```
+
+## 安全模型
+
+- 消息在客户端加密，服务器只见用户名、公钥、密文信封与密文附件。
+- 身份密钥与会话只在本机（SQLite 敏感列 AES-256-GCM；主密钥存 Keychain，ad-hoc 签名下回退 0600 文件）。
+- 核对安全码一致即可确认无中间人；对方身份密钥变化会警示并重建会话。
+- 退出登录清除本机消息但保留加密身份（重登安全码不变）；同目录换账号登录清空全部本地数据。
+
+## 已知限制
+
+- 单设备身份：不支持多设备同步、密钥备份与恢复；重装或换机后旧会话不可解。
+- 仅 1:1 会话；ad-hoc 签名，无 Developer ID 与公证。
+- 服务端单机 SQLite，不终止 TLS；远程部署需在 HTTPS/WSS 反向代理之后，并在代理层限流。
+
+## 文档
+
+- 设计规格：`docs/superpowers/specs/2026-12-28-echo-macos-desktop-im-design.md`
+- 实施计划：`docs/superpowers/plans/2026-12-28-echo-macos-implementation.md`
+- 安全清单：`docs/security-checklist.md` · 验收记录：`docs/superpowers/acceptance/2026-12-28-m6-acceptance.md`
