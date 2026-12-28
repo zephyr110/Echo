@@ -68,6 +68,21 @@ origin/master 已从纯 Web 的 React-IM 演进为 Echo monorepo：账号+密码
 | 内存安全 | 编译期保证、无 GC | 运行时保证、有 GC |
 | 维护门槛 | 高（所有权/async） | 低 |
 
+**性能与并发专项**（本项目主要考量）：
+
+| 维度 | Rust（tokio） | Go（goroutine） |
+|---|---|---|
+| 并发模型 | async/await 任务（M:N work-stealing），任务约几百字节起 | goroutine（M:N，初始栈 2 KB，按需增长） |
+| 每连接内存（含读写缓冲） | ~4–10 KB | ~8–20 KB（10k 连接：Rust ~40–80 MB / Go ~100–200 MB） |
+| GC | 无 GC，无暂停，内存确定 | 并发标记清除；暂停亚毫秒，分配密集路径约 10–30% CPU 开销 |
+| 尾延迟（p99） | 更稳（无 GC 协助标记抖动） | 良好；突发分配时抖动略大 |
+| 合成吞吐 | 同机 JSON echo 大致高 1.5–3×（benchmark 浮动大） | 远够用 |
+| SQLite 驱动 | rusqlite（bundled 原生 C SQLite，快） | mattn cgo = 原生 C SQLite（快）；modernc 纯 Go 约慢 1.5–2× |
+| 数据竞争 | 编译期 `Send`/`Sync` 排除数据竞争 | 运行时 `-race` 检测；可能带病上线 |
+| 阻塞调用 | 须 `spawn_blocking`/专用线程，误用会堵 executor | 天然阻塞友好，代码直白 |
+
+Echo 服务端的并发结构在两种语言里一一对应：每连接一个读取任务/goroutine + 一个写任务（有界 mpsc/chan 缓冲，慢连接背压/断开）；在线表 `HashMap<UserId, Sender>` 加锁或 `dashmap`/`sync.Map`；SQLite 单写者（mutex 或专用 writer task + WAL）。**本规模（≤ 1k 并发连接、百级 msg/s）两者都不会成为瓶颈**（瓶颈是 SQLite 单写者与网络 I/O，CPU 占用都 < 10%）；差异在单机大连接量时显现：1 万连接 Rust 约省一半内存且尾延迟更稳，10 万+ 则两者都需要网关分层/总线/分片，语言退居其次。
+
 **结论：维持 Rust。** 决定性理由不是性能（本规模两者都远超需求），而是：
 
 1. Rust 已是必选项——客户端 E2EE 库 `echo-crypto` 必须用 Rust（vodozemac），选 Rust 服务端不增加工具链；选 Go 则多一个 Go 工具链。
