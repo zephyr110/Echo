@@ -3,21 +3,22 @@ import XCTest
 
 @MainActor
 final class M5IntegrationTests: ServerTestCase {
-    private func registerPair(_ server: TestServer) async throws -> (alice: ChatEngine, bob: ChatEngine, aliceId: String, bobId: String) {
+    private func registerPair(_ server: TestServer) async throws -> (alice: ChatEngine, bob: ChatEngine, aliceId: String, bobId: String, bobDir: URL) {
+        let bobDir = try makeTempDir("bob")
         let alice = try makeEngine(server: server, label: "alice")
-        let bob = try makeEngine(server: server, label: "bob")
+        let bob = try makeEngine(server: server, label: "bob", dataDir: bobDir)
         try await alice.register(username: "alice", password: "secret1", displayName: "Alice")
         try await bob.register(username: "bob", password: "secret1", displayName: "Bob")
         let aliceId = try XCTUnwrap(alice.me?.id)
         let bobId = try XCTUnwrap(bob.me?.id)
         _ = try await alice.addContact(userId: bobId)
         try await waitUntil { bob.contacts.contains { $0.id == aliceId } }
-        return (alice, bob, aliceId, bobId)
+        return (alice, bob, aliceId, bobId, bobDir)
     }
 
     func testEncryptedAttachmentRoundTrip() async throws {
         let server = try await startServer()
-        let (alice, bob, aliceId, bobId) = try await registerPair(server)
+        let (alice, bob, aliceId, bobId, bobDir) = try await registerPair(server)
         let dir = try makeTempDir("attach")
 
         let imageURL = dir.appendingPathComponent("photo.png")
@@ -40,6 +41,13 @@ final class M5IntegrationTests: ServerTestCase {
         let downloaded = try await bob.attachmentData(for: bobRef)
         XCTAssertEqual(downloaded, imageBytes)
 
+        // 本地附件缓存必须以密文落盘，再次读取仍可解密命中缓存
+        let cacheURL = bobDir.appendingPathComponent("attachments").appendingPathComponent(bobRef.id)
+        let cached = try Data(contentsOf: cacheURL)
+        XCTAssertFalse(cached.containsBytes(Data("ATTACHMENT-PLAINTEXT-MARKER-88dd".utf8)), "本地附件缓存泄漏明文")
+        let cachedAgain = try await bob.attachmentData(for: bobRef)
+        XCTAssertEqual(cachedAgain, imageBytes)
+
         let docURL = dir.appendingPathComponent("notes.txt")
         let docBytes = Data("DOC-PLAINTEXT-MARKER-99ee 文档内容".utf8)
         try docBytes.write(to: docURL)
@@ -61,7 +69,7 @@ final class M5IntegrationTests: ServerTestCase {
 
     func testSafetyNumberSymmetryAndBlocking() async throws {
         let server = try await startServer()
-        let (alice, bob, aliceId, bobId) = try await registerPair(server)
+        let (alice, bob, aliceId, bobId, _) = try await registerPair(server)
 
         _ = try await alice.sendText("建立会话", to: bobId)
         try await waitUntil { bob.messagesByPeer[aliceId]?.last?.payload.text == "建立会话" }

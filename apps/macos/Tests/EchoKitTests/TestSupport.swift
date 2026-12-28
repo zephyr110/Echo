@@ -83,8 +83,8 @@ class ServerTestCase: XCTestCase {
     }
 
     @MainActor
-    func makeEngine(server: TestServer, label: String) throws -> ChatEngine {
-        let dir = try makeTempDir(label)
+    func makeEngine(server: TestServer, label: String, dataDir: URL? = nil) throws -> ChatEngine {
+        let dir = try dataDir ?? makeTempDir(label)
         return try ChatEngine(config: .init(
             serverURL: server.url,
             dataDir: dir,

@@ -76,7 +76,7 @@ final class AppModel {
 
     func switchServer(_ urlString: String) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), url.scheme == "http" || url.scheme == "https" else { return }
+        guard let url = URL(string: trimmed), ChatEngine.Config.isAllowedServerURL(url) else { return }
         serverURLString = trimmed
         UserDefaults.standard.set(trimmed, forKey: "serverURL")
         boot()

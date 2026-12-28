@@ -51,4 +51,31 @@ final class P1Tests: XCTestCase {
             XCTAssertEqual(error as? EngineError, .attachmentTooLarge)
         }
     }
+
+    func testRemoteServerRequiresHTTPS() throws {
+        let dir = try makeTempDir("https")
+        let insecure = ChatEngine.Config(
+            serverURL: URL(string: "http://example.com")!,
+            dataDir: dir,
+            keychainService: "echo-test-https-\(UUID().uuidString)",
+            keychainUseSecurity: false,
+            autoReconnect: false
+        )
+        XCTAssertThrowsError(try ChatEngine(config: insecure)) { error in
+            XCTAssertEqual(error as? EngineError, .insecureServerURL)
+        }
+        XCTAssertTrue(ChatEngine.Config.isAllowedServerURL(URL(string: "https://example.com")!))
+        XCTAssertTrue(ChatEngine.Config.isAllowedServerURL(URL(string: "http://127.0.0.1:4000")!))
+        XCTAssertTrue(ChatEngine.Config.isAllowedServerURL(URL(string: "http://localhost:4000")!))
+        XCTAssertFalse(ChatEngine.Config.isAllowedServerURL(URL(string: "ws://example.com")!))
+
+        let secure = ChatEngine.Config(
+            serverURL: URL(string: "https://example.com")!,
+            dataDir: dir,
+            keychainService: "echo-test-https2-\(UUID().uuidString)",
+            keychainUseSecurity: false,
+            autoReconnect: false
+        )
+        XCTAssertNoThrow(try ChatEngine(config: secure))
+    }
 }

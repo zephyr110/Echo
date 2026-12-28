@@ -38,7 +38,12 @@ struct SettingsView: View {
                     Button("应用并重新连接") {
                         model.switchServer(serverURLText)
                     }
-                    .disabled(model.isLoggedIn || serverURLText == model.serverURLString)
+                    .disabled(model.isLoggedIn || !serverURLValid || serverURLText == model.serverURLString)
+                }
+                if !serverURLValid {
+                    Text("远程服务器必须使用 https://（本机可使用 http://127.0.0.1）")
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
             }
 
@@ -86,6 +91,11 @@ struct SettingsView: View {
     private var blockedUsers: [String] {
         guard let engine = model.engine else { return [] }
         return engine.blockedUserIds.sorted()
+    }
+
+    private var serverURLValid: Bool {
+        guard let url = URL(string: serverURLText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        return ChatEngine.Config.isAllowedServerURL(url)
     }
 
     private static var version: String {

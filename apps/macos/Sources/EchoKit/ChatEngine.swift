@@ -9,6 +9,7 @@ public enum EngineError: Error, LocalizedError, Equatable {
     case messageNotFound
     case missingIdentityKey
     case attachmentTooLarge
+    case insecureServerURL
 
     public var errorDescription: String? {
         switch self {
@@ -18,6 +19,7 @@ public enum EngineError: Error, LocalizedError, Equatable {
         case .messageNotFound: return "找不到该消息"
         case .missingIdentityKey: return "尚未获取到对方的安全码"
         case .attachmentTooLarge: return "文件超过 25 MB 上限"
+        case .insecureServerURL: return "远程服务器必须使用 https://"
         }
     }
 }
@@ -53,6 +55,13 @@ public final class ChatEngine {
             self.keychainUseSecurity = keychainUseSecurity
             self.autoReconnect = autoReconnect
         }
+
+        /// 本机回环允许 http（ws），其余地址必须 https（wss 由其推导）。
+        public static func isAllowedServerURL(_ url: URL) -> Bool {
+            guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return false }
+            if scheme == "https" { return true }
+            return scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1")
+        }
     }
 
     public private(set) var phase: Phase = .loggedOut
@@ -74,6 +83,7 @@ public final class ChatEngine {
     @ObservationIgnored private let crypto = CryptoService()
     @ObservationIgnored private let keychain: KeychainStore
     @ObservationIgnored private let db: EchoDB
+    @ObservationIgnored private let cacheKey: Data
     @ObservationIgnored private var ws: WSClient?
     @ObservationIgnored private var token: String?
     @ObservationIgnored private var account: StoredAccount?
@@ -81,6 +91,7 @@ public final class ChatEngine {
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
 
     public init(config: Config) throws {
+        guard Config.isAllowedServerURL(config.serverURL) else { throw EngineError.insecureServerURL }
         self.config = config
         self.api = APIClient(baseURL: config.serverURL)
         self.keychain = KeychainStore(
@@ -94,6 +105,7 @@ public final class ChatEngine {
             attributes: [.posixPermissions: 0o700]
         )
         let masterKey = try keychain.loadOrCreateMasterKey()
+        self.cacheKey = masterKey
         let dbURL = config.dataDir.appendingPathComponent("echo.sqlite")
         self.db = try EchoDB(path: dbURL.path, key: masterKey)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dbURL.path)
@@ -554,7 +566,7 @@ public final class ChatEngine {
         return try await send(payload: payload, to: peerId)
     }
 
-    /// 下载并用 FileRef 里的密钥解密，明文缓存到 dataDir/attachments/<id>。
+    /// 下载并用 FileRef 里的密钥解密，明文再以本地主密钥加密后缓存到 dataDir/attachments/<id>。
     public func attachmentData(for file: FileRef) async throws -> Data {
         if let cached = cachedAttachment(fileId: file.id) { return cached }
         guard let token else { throw EngineError.notAuthenticated }
@@ -576,11 +588,14 @@ public final class ChatEngine {
 
     private func cachedAttachment(fileId: String) -> Data? {
         guard Self.isCacheableFileId(fileId) else { return nil }
-        return try? Data(contentsOf: attachmentCacheURL(fileId: fileId))
+        guard let sealed = try? Data(contentsOf: attachmentCacheURL(fileId: fileId)) else { return nil }
+        return try? AESGCMBox.open(sealed, key: cacheKey)
     }
 
     private func cacheAttachment(_ data: Data, fileId: String) {
         guard Self.isCacheableFileId(fileId) else { return }
+        guard let nonce = try? AESGCMBox.randomBytes(12),
+              let sealed = try? AESGCMBox.seal(data, key: cacheKey, nonce: nonce) else { return }
         let url = attachmentCacheURL(fileId: fileId)
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
@@ -588,7 +603,7 @@ public final class ChatEngine {
             attributes: [.posixPermissions: 0o700]
         )
         try? FileManager.default.removeItem(at: url)
-        _ = FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600])
+        _ = FileManager.default.createFile(atPath: url.path, contents: sealed, attributes: [.posixPermissions: 0o600])
     }
 
     private func clearAttachmentCache() {
