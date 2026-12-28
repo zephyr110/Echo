@@ -3,7 +3,12 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-TARGET="${ECHO_CRYPTO_TARGET:-aarch64-apple-darwin}"
+case "$(uname -m)" in
+  arm64) DEFAULT_TARGET="aarch64-apple-darwin" ;;
+  x86_64) DEFAULT_TARGET="x86_64-apple-darwin" ;;
+  *) echo "unsupported host arch: $(uname -m)" >&2; exit 1 ;;
+esac
+TARGET="${ECHO_CRYPTO_TARGET:-$DEFAULT_TARGET}"
 OUT="apps/macos/Vendor/CEchoCrypto.xcframework"
 
 cargo build -p echo-crypto --release --target "$TARGET"

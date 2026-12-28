@@ -29,9 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # 工具链与组件由 rust-toolchain.toml 统一指定
+      - run: rustup show
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -40,7 +39,7 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup show
       - run: ./scripts/build-crypto-xcframework.sh
       # 集成测试会拉起 target/debug/echo-server
       - run: cargo build -p echo-server
@@ -48,3 +47,6 @@ jobs:
         working-directory: apps/macos
       - run: swift test
         working-directory: apps/macos
+      - run: ./scripts/build-app.sh
+      - run: codesign --verify --strict dist/Echo.app
+      - run: hdiutil verify dist/Echo.dmg

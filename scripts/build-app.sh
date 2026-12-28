@@ -6,6 +6,12 @@ cd "$(dirname "$0")/.."
 CONFIG="${CONFIG:-release}"
 VERSION="${VERSION:-0.1.0}"
 APP="dist/Echo.app"
+XCFF="apps/macos/Vendor/CEchoCrypto.xcframework"
+
+# 缺少产物或 Rust 源码有更新时先重建 XCFramework
+if [ ! -d "$XCFF" ] || [ -n "$(find crates/echo-crypto -type f -newer "$XCFF" -print -quit)" ]; then
+  bash scripts/build-crypto-xcframework.sh
+fi
 
 cargo build --release -p echo-server
 (cd apps/macos && swift build -c "$CONFIG")
