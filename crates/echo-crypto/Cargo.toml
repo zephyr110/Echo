@@ -9,6 +9,5 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-base64 = "0.22"
 sha2 = "0.10"
-vodozemac = "0.12"
+vodozemac = { version = "0.12", default-features = false, features = ["precomputed-tables"] }
