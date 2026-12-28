@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "protocol/**"
+      - "apps/macos/**"
+      - "scripts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "protocol/**"
+      - "apps/macos/**"
+      - "scripts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci.yml"
+
+jobs:
+  rust:
+    # Rust 代码跨平台；macOS arm64 runner 容量紧张常排队 15 分钟被取消，放 Linux 更稳
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 工具链与组件由 rust-toolchain.toml 统一指定
+      - run: rustup show
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  swift:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: ./scripts/build-crypto-xcframework.sh
+      # 集成测试会拉起 target/debug/echo-server
+      - run: cargo build -p echo-server
+      - run: swift build
+        working-directory: apps/macos
+      - run: swift test
+        working-directory: apps/macos
+      - run: ./scripts/build-app.sh
+      - run: codesign --verify --strict dist/Echo.app
+      - run: hdiutil verify dist/Echo.dmg

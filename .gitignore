@@ -26,3 +26,13 @@ yarn-error.log*
 *.db
 *.db-shm
 *.db-wal
+
+# rust
+/target
+
+# swift / macOS
+apps/macos/.build
+apps/macos/Vendor
+apps/macos/dist
+.swiftpm
+DerivedData

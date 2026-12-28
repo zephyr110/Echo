@@ -1,0 +1,13 @@
+[package]
+name = "echo-crypto"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+vodozemac = { version = "0.12", default-features = false, features = ["precomputed-tables"] }

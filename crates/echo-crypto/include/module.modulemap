@@ -1,0 +1,5 @@
+module CEchoCrypto {
+    header "echo_crypto.h"
+    link "echo_crypto"
+    export *
+}

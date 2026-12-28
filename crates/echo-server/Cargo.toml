@@ -1,0 +1,25 @@
+[package]
+name = "echo-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+echo-protocol = { path = "../echo-protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+argon2 = "0.5"
+rand = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+futures-util = "0.3"
+
+[dev-dependencies]
+echo-crypto = { path = "../echo-crypto" }
+tokio-tungstenite = "0.26"
+ureq = { version = "2", default-features = false }
+tempfile = "3"
