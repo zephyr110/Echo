@@ -89,21 +89,73 @@ fn full_handshake_and_bidirectional_ratchet() {
     let mut b_session = inb["session_pickle"].clone();
 
     for i in 0..5 {
-        let b = ok(json!({"op": "encrypt", "session_pickle": b_session, "plaintext": format!("bob {i}")}));
+        let b = ok(
+            json!({"op": "encrypt", "session_pickle": b_session, "plaintext": format!("bob {i}")}),
+        );
         b_session = b["session_pickle"].clone();
         let env: Value = serde_json::from_str(b["envelope"].as_str().unwrap()).unwrap();
         assert_eq!(env["type"], 1, "reply should be a normal message");
-        let d = ok(json!({"op": "decrypt", "session_pickle": a_session, "envelope": b["envelope"]}));
+        let d =
+            ok(json!({"op": "decrypt", "session_pickle": a_session, "envelope": b["envelope"]}));
         assert_eq!(d["plaintext"], format!("bob {i}"));
         a_session = d["session_pickle"].clone();
 
-        let a = ok(json!({"op": "encrypt", "session_pickle": a_session, "plaintext": format!("alice {i} 你好")}));
+        let a = ok(
+            json!({"op": "encrypt", "session_pickle": a_session, "plaintext": format!("alice {i} 你好")}),
+        );
         a_session = a["session_pickle"].clone();
-        let d = ok(json!({"op": "decrypt", "session_pickle": b_session, "envelope": a["envelope"]}));
+        let d =
+            ok(json!({"op": "decrypt", "session_pickle": b_session, "envelope": a["envelope"]}));
         assert_eq!(d["plaintext"], format!("alice {i} 你好"));
         b_session = d["session_pickle"].clone();
     }
     ok(json!({"op": "account_info", "pickle": bob_pickle}));
+}
+
+#[test]
+fn out_of_order_messages_still_decrypt() {
+    let alice = new_account();
+    let bob = new_account();
+    let bob_keys = ok(json!({"op": "generate_one_time_keys", "pickle": bob["pickle"], "count": 1}));
+    let out = ok(json!({
+        "op": "create_outbound",
+        "pickle": alice["pickle"],
+        "identity_key": bob["identity_key"],
+        "one_time_key": bob_keys["one_time_keys"][0],
+    }));
+    let mut a_session = out["session_pickle"].clone();
+    let prekey =
+        ok(json!({"op": "encrypt", "session_pickle": a_session, "plaintext": "prekey hello"}));
+    a_session = prekey["session_pickle"].clone();
+
+    let inb = ok(json!({
+        "op": "create_inbound",
+        "pickle": bob_keys["pickle"],
+        "identity_key": alice["identity_key"],
+        "envelope": prekey["envelope"],
+    }));
+    assert_eq!(inb["plaintext"], "prekey hello");
+    let mut b_session = inb["session_pickle"].clone();
+
+    // 同一条链上连续发两条，Bob 先收到第二条再收到第一条
+    let first = ok(json!({"op": "encrypt", "session_pickle": a_session, "plaintext": "first"}));
+    a_session = first["session_pickle"].clone();
+    let second = ok(json!({"op": "encrypt", "session_pickle": a_session, "plaintext": "second"}));
+
+    let d2 =
+        ok(json!({"op": "decrypt", "session_pickle": b_session, "envelope": second["envelope"]}));
+    assert_eq!(d2["plaintext"], "second");
+    b_session = d2["session_pickle"].clone();
+    let d1 =
+        ok(json!({"op": "decrypt", "session_pickle": b_session, "envelope": first["envelope"]}));
+    assert_eq!(d1["plaintext"], "first");
+    b_session = d1["session_pickle"].clone();
+
+    // 乱序解密后会话仍可继续双向收发
+    let reply = ok(json!({"op": "encrypt", "session_pickle": b_session, "plaintext": "ack"}));
+    let d3 =
+        ok(json!({"op": "decrypt", "session_pickle": a_session, "envelope": reply["envelope"]}));
+    assert_eq!(d3["plaintext"], "ack");
 }
 
 #[test]
@@ -117,7 +169,9 @@ fn tampered_envelope_fails_to_decrypt() {
         "identity_key": bob["identity_key"],
         "one_time_key": bob_keys["one_time_keys"][0],
     }));
-    let enc = ok(json!({"op": "encrypt", "session_pickle": out["session_pickle"], "plaintext": "secret"}));
+    let enc = ok(
+        json!({"op": "encrypt", "session_pickle": out["session_pickle"], "plaintext": "secret"}),
+    );
     let inb = ok(json!({
         "op": "create_inbound",
         "pickle": bob_keys["pickle"],
@@ -178,8 +232,13 @@ fn errors_are_reported_for_bad_input() {
     assert!(err(json!({"op": "account_info", "pickle": {"bogus": 1}})).contains("pickle"));
     assert!(err(json!({"op": "account_info", "pickle": 42})).contains("pickle"));
     assert!(err(json!({"op": "create_outbound", "pickle": a["pickle"], "identity_key": "!!!", "one_time_key": "!!!"})).contains("key"));
-    assert!(err(json!({"op": "encrypt", "session_pickle": {}, "plaintext": "x"})).contains("session"));
-    assert!(!err(json!({"op": "generate_one_time_keys", "pickle": a["pickle"], "count": "many"})).is_empty());
+    assert!(
+        err(json!({"op": "encrypt", "session_pickle": {}, "plaintext": "x"})).contains("session")
+    );
+    assert!(
+        !err(json!({"op": "generate_one_time_keys", "pickle": a["pickle"], "count": "many"}))
+            .is_empty()
+    );
 
     let bad = dispatch("not json");
     let v: Value = serde_json::from_str(&bad).unwrap();
@@ -198,7 +257,10 @@ fn c_abi_call_and_free_roundtrip() {
 
     let null_out = unsafe { echo_crypto_call(std::ptr::null()) };
     assert!(!null_out.is_null());
-    let text = unsafe { CStr::from_ptr(null_out) }.to_str().unwrap().to_string();
+    let text = unsafe { CStr::from_ptr(null_out) }
+        .to_str()
+        .unwrap()
+        .to_string();
     unsafe { echo_crypto_free(null_out) };
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["ok"], false);
