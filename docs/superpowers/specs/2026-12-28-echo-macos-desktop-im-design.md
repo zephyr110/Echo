@@ -27,9 +27,9 @@ origin/master 已从纯 Web 的 React-IM 演进为 Echo monorepo：账号+密码
 | 1 | 客户端框架 | **原生 Swift（SwiftUI + AppKit 桥接）** | Tauri 2 + React；Electron | Apple design 原生达成、最低内存、最快启动、最小包体；系统材质/控件/SF Symbols/菜单/无障碍开箱即用 |
 | 2 | 服务端 | **Rust：axum + tokio + rusqlite（SQLite WAL）+ Argon2id** | Node/Express（现） | 单二进制部署、RSS ~15–20 MB、协议与校验可控、可测 |
 | 3 | 线协议 | **JSON-over-WebSocket**，DTO 定义在共享 crate `echo-protocol`；Swift 侧 Codable 镜像 + 双端共享 golden fixtures | Socket.IO | 去掉双端 socket.io 依赖；协议单一来源；重连/ack 自行实现（规模可控） |
-| 4 | E2EE | **Rust `echo-crypto`（vodozemac Olm：3DH + Double Ratchet）经 UniFFI 生成 Swift 绑定（xcframework）** | libsignal、自研 CryptoKit、OpenMLS | Apache-2.0；专为 1:1 设计、实战检验；FFI 面仅加解密与会话状态，最小化 |
+| 4 | E2EE | **Rust `echo-crypto`（vodozemac Olm：3DH + Double Ratchet）经手写 C ABI 封装进 xcframework（原定 UniFFI）** | libsignal、自研 CryptoKit、OpenMLS | Apache-2.0；专为 1:1 设计、实战检验；FFI 面仅加解密与会话状态，最小化 |
 | 5 | 附件加密 | 每文件随机 AES-256-GCM（CryptoKit），密钥放 E2EE 消息体内 | 服务端加密 | 服务端只见密文 |
-| 6 | 本地存储 | **GRDB.swift（SQLite）+ 敏感字段 CryptoKit AES-GCM 字段级加密 + Keychain 主密钥** | SQLCipher、SwiftData | 无第三方加密扩展依赖；GRDB 成熟；SwiftData 不可控 |
+| 6 | 本地存储 | **系统 SQLite3 + 敏感字段 CryptoKit AES-GCM 字段级加密 + Keychain 主密钥（原定 GRDB）** | SQLCipher、SwiftData | 无第三方加密扩展依赖；GRDB 成熟；SwiftData 不可控 |
 | 7 | 本地演示模式 | 随 app 打包 `echo-server` 二进制（Resources）；首实例拉起 `127.0.0.1:4000`，后例探活复用 | 仅远程服务器 | 开箱即用；双账号本机即可加密对话 |
 | 8 | UI 语言 | Apple HIG 原生：系统材质（侧栏 vibrancy）、SF Symbols、统一工具栏、`Settings` scene、⌘ 快捷键 | 自绘风格 | 「Apple design」原生达成，无 Web 样式层 |
 
@@ -105,8 +105,8 @@ Echo 服务端的并发结构在两种语言里一一对应：每连接一个读
 │  UI 层 (SwiftUI)          Stores (@Observable)         Services                     │
 │  Sidebar / Chat / ───►   AppState / MessageStore ←──►  WSClient (URLSessionWebSocket)
 │  Contacts / Settings      ConversationStore            APIClient (REST)
-│  DesignSystem (HIG)       ContactStore / Settings      CryptoService ──► echo-crypto.xcframework (UniFFI)
-│                                                        Storage (GRDB + CryptoKit + Keychain)
+│  DesignSystem (HIG)       ContactStore / Settings      CryptoService ──► echo-crypto.xcframework (C ABI)
+│                                                        Storage (SQLite3 + CryptoKit + Keychain)
 │                                                        SidecarManager (拉起内嵌 echo-server)
 └───────────────────────────────────────────┬───────────────────────────────────────┘
                JSON-over-WS (/ws) + REST (/api/auth, /api/files) │ wss(远程) / ws(本机回环)
@@ -116,7 +116,7 @@ Echo 服务端的并发结构在两种语言里一一对应：每连接一个读
 │  SQLite WAL：users/tokens/one_time_keys/contacts/blocks/messages/files              │
 │  只存密文 envelope；看不到消息内容、附件明文、文件名                                │
 └────────────────────────────────────────────────────────────────────────────────────┘
-共享 crate：echo-protocol（帧 DTO/校验）· echo-crypto（vodozemac + UniFFI）· echo-server
+共享 crate：echo-protocol（帧 DTO/校验）· echo-crypto（vodozemac + C ABI）· echo-server
 双端共享测试夹具：protocol/fixtures/*.json
 ```
 
@@ -125,11 +125,11 @@ Echo 服务端的并发结构在两种语言里一一对应：每连接一个读
 ```
 Cargo.toml               # Rust workspace
 crates/echo-protocol/    # WS/REST 协议 DTO + 校验（serde）
-crates/echo-crypto/      # vodozemac 封装 + UniFFI 绑定（uniffi-bindgen）
+crates/echo-crypto/      # vodozemac 封装 + C ABI 头文件
 crates/echo-server/      # axum 服务端二进制
-apps/macos/              # Echo.xcodeproj（SwiftUI，SwiftPM 依赖 GRDB）
+apps/macos/              # SwiftPM 工程（EchoKit 服务层 + EchoApp 界面）
 protocol/fixtures/       # 双端 golden JSON 测试夹具
-scripts/                 # build-crypto-xcframework.sh、dev-server.sh、release.sh
+scripts/                 # build-crypto-xcframework.sh、build-app.sh（Echo.app / Echo.dmg）
 docs/superpowers/        # 本 spec、实施计划、性能/安全验收记录
 ```
 
@@ -140,7 +140,7 @@ docs/superpowers/        # 本 spec、实施计划、性能/安全验收记录
 - 服务端按「诚实但好奇」对待：**内容（文本、附件、文件名、MIME）全程密文**；服务端只见路由元数据（谁→谁、时间、密文长度）。
 - 不隐藏：通信关系与时间/大小元数据（不实现 sealed sender；P2 可选分桶填充降低长度泄露）。
 - 单设备身份：一个账号绑定一台设备的 Olm 身份；重装/换机后旧会话不可解（已知限制，写入 README 与产品内提示；密钥备份为 P2）。
-- 本地：磁盘无明文消息（SQLite 字段级 AES-GCM + Keychain 主密钥）。
+- 本地：磁盘无明文消息（SQLite 字段级 AES-GCM + 主密钥存 Keychain；ad-hoc 签名下 Keychain 不可用则回退 0600 文件）。
 
 ### 4.2 密钥体系（Olm / vodozemac）
 
@@ -148,28 +148,28 @@ docs/superpowers/        # 本 spec、实施计划、性能/安全验收记录
 - **发布**：登录后 `keys.publish {identity_key, signing_key, one_time_keys[]}`；服务端按用户存储，OTK 单次消费。
 - **会话建立（首条消息）**：A 调 `keys.fetch B`（取 B 的 identity_key + 一个 OTK）→ `create_outbound_session` → 首条为 PreKey 消息；B 收到后 `create_inbound_session` 建立同一会话，之后走普通 Olm 消息（Double Ratchet）。
 - **会话状态**：`olm_sessions(peer_id → 序列化 session)`；每次收发后更新并原子落盘。对方身份密钥 TOFU 绑定；密钥变更 → 标红告警并提示重建会话。
-- **安全码**：联系资料页展示双方身份密钥指纹（排序拼接 → SHA-256 → 分组成数字），供带外核对（防 MITM）。
+- **安全码**：联系资料页展示双方身份密钥指纹（排序拼接 → 逐组加组序号做 SHA-512 → 取前 5 字节模 100000，得 12 组 5 位数字），供带外核对（防 MITM）。
 
 ### 4.3 消息载荷格式（加密体内 JSON）
 
 ```json
-{"v":1,"kind":"text","text":"…","sent_at":"2026-12-28T10:00:00Z"}
-{"v":1,"kind":"image","file":{"id":"…","key":"base64(32B)","nonce":"base64(12B)","name":"a.png","mime":"image/png","size":12345,"w":800,"h":600}}
-{"v":1,"kind":"file","file":{"id":"…","key":"…","nonce":"…","name":"合同.pdf","mime":"application/pdf","size":…}}
+{"kind":"text","text":"…"}
+{"kind":"image","file":{"id":"…","key":"base64(32B)","nonce":"base64(12B)","name":"a.png","mime":"image/png","size":12345,"w":800,"h":600}}
+{"kind":"file","file":{"id":"…","key":"…","nonce":"…","name":"合同.pdf","mime":"application/pdf","size":…}}
 ```
 
 服务端只看到 `envelope`（base64 Olm 密文）与 `envelope_kind`（`prekey`|`olm`）。
 
 ### 4.4 附件
 
-- 发送端：随机 32B 文件密钥 + 12B nonce → AES-256-GCM 加密（CryptoKit `AES.GCM`）→ `POST /api/files` 上传密文 → 得 `file_id` → `{file_id,key,nonce,name,mime,size}` 放入 E2EE 消息体。
+- 发送端：随机 32B 文件密钥 + 12B nonce → AES-256-GCM 加密（CryptoKit `AES.GCM`）→ `POST /api/files` 上传密文 → 得 `id` → `{id,key,nonce,name,mime,size}` 放入 E2EE 消息体。
 - 接收端：下载密文 → 解密 → 本地缓存（落盘为密文，或受 Keychain 密钥保护）。
-- 下载鉴权：Bearer + 知道 `file_id`（不可猜测 UUID，能力型授权）；无密钥则下载到的只是密文。单文件上限 25 MB，`Content-Type: application/octet-stream`。
+- 下载鉴权：Bearer + 知道 `id`（不可猜测 32 位十六进制，能力型授权）；无密钥则下载到的只是密文。单文件上限 25 MB，`Content-Type: application/octet-stream`；无 per-user 上传配额。
 
 ### 4.5 本地存储（Swift）
 
-- GRDB SQLite：`messages.body_enc`、`olm_account.pickle_enc`、`olm_sessions.pickle_enc`、附件密钥字段一律 AES-256-GCM 加密（随机 12B nonce 前缀）。
-- 主密钥：首次启动生成 32B 随机 `local_db_key`，存 **macOS Keychain**（`kSecClassGenericPassword`），不落 UserDefaults。若 Keychain 在 ad-hoc 签名下不可用，回退为加密文件（0600）保存主密钥。
+- SQLite（系统 SQLite3 C API）：`messages.payload_enc`、`drafts.text_enc`、`olm_account.pickle_enc`、`olm_sessions.pickle_enc` 一律 AES-256-GCM 加密（随机 12B nonce 前缀）；`messages.envelope` / `envelope_kind` 保存出站密文信封用于重发。
+- 主密钥：首次启动生成 32B 随机 `local_db_key`，存 **macOS Keychain**（`kSecClassGenericPassword`），不落 UserDefaults。ad-hoc 签名下不启用 Keychain 或写入失败时，回退为主密钥 0600 文件（`master.key`）。
 - 数据库位于 `~/Library/Application Support/Echo/echo.sqlite`；目录 700、文件 600。
 - 本地搜索（P1）：解密后内存检索最近 N 条，不建明文全文索引。
 
@@ -268,16 +268,11 @@ files(id TEXT PK, owner_id TEXT NOT NULL, size INTEGER NOT NULL, created_at INTE
 
 ```
 apps/macos/
-├─ Echo.xcodeproj（Swift 6，部署目标 macOS 15+；本机 27 自适应系统最新外观）
-├─ Echo/
-│  ├─ App/           EchoApp.swift（WindowGroup + Settings scene + Commands）
-│  ├─ DesignSystem/  Tokens.swift（语义色/字号/间距/圆角）、Materials.swift、通用组件（Button/Switch/Segmented/SearchField/ListRow/Menu/Badge/Tooltip…）
-│  ├─ Features/      Login、Sidebar、Chat、Contacts、Profile、Settings、Files
-│  ├─ Stores/        AppState、SessionStore、ConversationStore、MessageStore、ContactStore、SettingsStore（@Observable @MainActor）
-│  ├─ Services/      WSClient、APIClient、CryptoService、StorageService(GRDB)、KeychainService、Notifier、SidecarManager
-│  └─ Resources/     Assets（AppIcon、内嵌 echo-server 二进制）
-├─ EchoTests/        Swift Testing 单测 + 集成测试
-└─ EchoUITests/      冒烟 UI 测试
+├─ Package.swift（SwiftPM，Swift 6 模式，部署目标 macOS 15+）
+├─ Sources/EchoKit/    服务层：ChatEngine、Database(SQLite3)、CryptoService、APIClient/WSClient、Keychain、Sidecar
+├─ Sources/EchoApp/    界面：RootView/Sidebar/Chat/Composer/Contacts/Profile/Settings/Login、Notifications、Theme
+├─ Tests/EchoKitTests/ XCTest 单测 + 对照本地 echo-server 的集成测试
+└─ Vendor/CEchoCrypto.xcframework（脚本生成，不入库）
 ```
 
 ### 7.2 Apple design 规范
@@ -297,23 +292,23 @@ apps/macos/
 ### 7.3 状态与数据流
 
 - Stores 为 `@MainActor @Observable`；Services 用 `actor`/后台队列（DB、加密、文件 IO 不占主线程）。
-- 启动：`SidecarManager`（本地模式探测 `127.0.0.1:4000/api/health` → 未运行则拉起内嵌 `echo-server`，数据目录 `~/Library/Application Support/Echo/server-data`）→ 读 Keychain token → 有则连 WS 并 `auth` + `sync`；无则显示登录。
+- 启动：`Sidecar`（本地模式探测 `127.0.0.1:4000/api/health` → 未运行则拉起内嵌 `echo-server`，数据目录 `~/Library/Application Support/Echo/server`）→ 读 Keychain token → 有则连 WS 并 `auth` + `sync`；无则显示登录。
 - 连接状态机：`disconnected → connecting → authenticating → synced → reconnecting`；UI 顶部状态条（离线/重连中）；指数退避 1s→2s→4s…最长 30s。
-- 发送：乐观写本地库（status=pending）→ CryptoService 加密 → WS `message.send` → reply 后更新 server id/时间/status=sent；失败标 failed 可重试（同 `client_msg_id` 幂等）。
+- 发送：乐观写本地库（status=pending）→ CryptoService 加密并持久化信封 → WS `message.send` → reply 后更新 server id/时间/status=sent；失败标 failed 可重试（同 `client_msg_id` 幂等，重发原样复用已存信封）。
 - 接收：WS `message.new` → prekey 走 inbound 会话 → 解密入库 → 更新会话列表/未读 → 当前会话可见则 `message.read`。
-- 离线队列：pending 消息重连后按序重发；`sync` 以本地最大 server id 为游标补拉。
+- 离线队列：pending 消息重连后按序重发；`sync` 以独立游标（`settings.sync_cursor`，仅入站消息推进）补拉。
 - 未读数：本地库计算（status 未读），不依赖服务端。
 
 ### 7.4 CryptoService（echo-crypto FFI）
 
-- `scripts/build-crypto-xcframework.sh`：`cargo build -p echo-crypto --release --target aarch64-apple-darwin` + `uniffi-bindgen generate --language swift` → 生成 Swift 绑定 + 静态库 xcframework 并加入工程（初版仅 arm64；通用二进制后续追加 x86_64）。
+- `scripts/build-crypto-xcframework.sh`：按宿主架构（arm64→`aarch64-apple-darwin`、x86_64→`x86_64-apple-darwin`）`cargo build -p echo-crypto --release --target …` + `xcodebuild -create-xcframework` 打包静态库与头文件；Swift 经手写 C ABI（`echo_crypto_call` / `echo_crypto_free`，JSON 载荷）调用，替代原定 UniFFI。
 - Swift 与 Rust 之间只传序列化状态字符串（Account / Session pickle）与密文/明文；Swift 不实现密码学原语。
-- 会话状态与 Account pickle 由 Swift 加密后落 GRDB。
+- 会话状态与 Account pickle 由 Swift 加密后落 SQLite。
 
-### 7.5 本地存储（GRDB）
+### 7.5 本地存储（SQLite3）
 
-- 表：`conversations`、`messages`、`contacts`、`olm_sessions`、`settings`。
-- `DatabaseQueue` 单写；敏感列 AES-GCM（CryptoKit，随机 nonce 前缀）加密；附件缓存文件为密文或受 Keychain 密钥保护。
+- 表：`messages`、`contacts`、`olm_sessions`、`olm_account`、`drafts`、`settings`。
+- 单连接 + `NSLock` 串行访问；敏感列 AES-GCM（CryptoKit，随机 nonce 前缀）加密；附件缓存文件为密文或受 Keychain 密钥保护。
 
 ## 8. 性能目标与测量
 
@@ -331,8 +326,8 @@ apps/macos/
 ## 9. 测试与质量门禁
 
 - **Rust**：`cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`；单测覆盖协议校验、db 查询、auth、ws 命令；集成测试（临时端口起 server，两 `echo-crypto` 客户端完成握手/收发/乱序/篡改/离线 sync/幂等）；安全断言（DB/文件无明文标记）。
-- **Swift**：Swift Testing 单测（Stores、Codable 夹具、CryptoService 回环、StorageService 加密列）；XCTest 集成（对本地临时 echo-server：登录→发消息→收消息）；XCUITest 冒烟（启动→登录→发消息）。
-- **CI**（GitHub Actions macOS runner）：Rust job（fmt/clippy/test）+ Swift job（xcodebuild build/test）+ 夹具一致性 job；PR 全绿方可合入。
+- **Swift**：XCTest 单测（数据库加密列、协议夹具、CryptoService 回环、Cipher、Keychain）；XCTest 集成（对本地临时 echo-server：注册/登录→发消息→收消息、加密附件、安全码、登出与换账号）；无 XCUITest 冒烟（SwiftPM 工程，手工验收）。
+- **CI**（GitHub Actions）：rust job（ubuntu-latest：rustup show / fmt --check / clippy / cargo test）+ swift job（macos-15：xcframework / cargo build echo-server / swift build / swift test / 打包 dmg 并校验签名与 CRC）；PR 全绿方可合入。
 - **安全评审清单**：`docs/security-checklist.md`，M6 逐项签核。
 
 ## 10. 交付里程碑（1 人 + AI 结对，约 14–16 人日）
@@ -341,7 +336,7 @@ apps/macos/
 |---|---|---|
 | M0 脚手架（1d） | 安装 rustup（`rust-toolchain.toml` 锁 stable）；cargo workspace 三 crate 空壳 + `apps/macos` Xcode 工程；CI 骨架；Swift↔Rust FFI hello | 双端 CI 跑通；app 起窗 |
 | M1 协议+服务端（2.5d） | `echo-protocol` 全量 DTO + fixtures；echo-server：auth/keys/contacts/messages/files/ws/presence/sync；单测+集成 | `cargo test` 全绿；手工 WS 走通全流程 |
-| M2 加密核心（1.5d） | `echo-crypto`（vodozemac 封装 + UniFFI）；xcframework 构建脚本；回环/篡改/乱序测试 | `cargo test`；Swift CryptoService 回环测试通过 |
+| M2 加密核心（1.5d） | `echo-crypto`（vodozemac 封装 + C ABI）；xcframework 构建脚本；回环/篡改/乱序测试 | `cargo test`；Swift CryptoService 回环测试通过 |
 | M3 Swift 服务层（2.5d） | WSClient/APIClient/CryptoService/StorageService/Keychain/SidecarManager/状态机/离线队列 | XCTest 集成：两账号加密对话通过（无 UI） |
 | M4 Apple UI（4d） | 设计系统 + 登录/侧栏/会话/气泡/输入/联系人/资料/设置/深浅色/菜单/快捷键/通知 | 手工验收清单 + XCUITest 冒烟 + 截图评审 |
 | M5 P1 功能（2.5d） | 加密图片/文件（上传/下载/预览）、安全码、本地搜索、草稿、屏蔽、Dock 角标、拖拽发送 | 对应单测/集成测试 |
@@ -374,6 +369,6 @@ apps/macos/
 1. 客户端选定**原生 Swift（仅 macOS）**——依据「只开发 macOS 客户端」的取向与 Apple design / 低内存 / 快启动的硬约束；若需跨平台请评审时提出，改走 Tauri 分支（服务端/协议/E2EE 不变）。
 2. 账号体系为 username + password（沿用 origin/master 的 Echo 账号密码登录）；不做邮箱验证/找回密码。
 3. 单设备身份（无多设备/密钥备份），作为已知限制写入 README 与产品内提示。
-4. 产品名沿用 Echo（回音）；Bundle ID 暂定 `com.echo.app`（发布前如需以公司域名为准，统一替换，不影响架构）。
+4. 产品名沿用 Echo（回音）；Bundle ID 落地为 `studio.echo.app`（原暂定 `com.echo.app`；发布前如需以公司域名为准，统一替换，不影响架构）。
 5. 本地内嵌服务端用于本机演示/开发；生产为独立部署的 echo-server + wss。
 6. 服务端语言维持 Rust（与 Go 的对比及改选条件见 2.3）。

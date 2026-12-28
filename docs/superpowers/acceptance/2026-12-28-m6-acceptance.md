@@ -1,7 +1,8 @@
 # Echo M6 性能与验收记录
 
 - 日期：2026-12-28
-- 代码基线：`7c61c42`（性能数据在 `a6e3479` 上采集；其后仅新增 CI runner 调整、登录/注册限流与 dmg 打包，不影响已测项口径）
+- 代码基线：`7687083`（代码审查修复后；性能数据在 `a6e3479` 上采集，其后仅新增 CI runner 调整、登录/注册限流、dmg 打包与代码审查修复，不影响已测项口径）
+- 结论：9 项指标中 6 项达标；热启动达标而首启超硬线（见口径备注）；1 万条消息会话内存与列表滚动卡顿**未测**，不作达标声明（spec §10 M6 的「性能表全绿」未完全满足）
 - 测量机器：Apple M5 / 24 GB / macOS 27.2.1 (26B131) / Xcode 27.3 / rustc 1.101.0 / Swift 6.4.4
 - 对照：`docs/superpowers/specs/2026-12-28-echo-macos-desktop-im-design.md` §8（性能目标）、§9（质量门禁）、§10（M6）
 
@@ -41,15 +42,21 @@
 |---|---|
 | `cargo fmt --check` | 干净 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 零告警 |
-| `cargo test --workspace` | **30 通过**：echo-crypto 8、echo-protocol 4、echo-server 单元 1（`SlidingWindow`）+ 集成 17（server_test 16 + e2e_encrypted 1） |
-| `swift test`（apps/macos） | **31 通过** |
-| CI（`.github/workflows/ci.yml`） | rust job（`ubuntu-latest`）：fmt --check / clippy -D warnings / cargo test；swift job（`macos-15`）：xcframework 构建 / cargo build echo-server / swift build / swift test；push 仅 `master`，PR 走 `pull_request`（消除同分支双跑）。rust job 从 macOS arm64 runner 移回 Linux：后者容量紧张会排队 15 分钟后取消（steps=0）。PR #9 run [52261780241](https://github.com/zephyr110/Echo/actions/runs/52261780241)（提交 `4294bb7`）：rust ✅（1m1s）、swift ✅（1m32s） |
+| `cargo test --workspace` | **33 通过**：echo-crypto 9、echo-protocol 4、echo-server 单元 1（`SlidingWindow`）+ 集成 19（server_test 18 + e2e_encrypted 1） |
+| `swift test`（apps/macos） | **38 通过** |
+| CI（`.github/workflows/ci.yml`） | rust job（`ubuntu-latest`）：`rustup show`（按 `rust-toolchain.toml` 装 stable + rustfmt/clippy）/ fmt --check / clippy -D warnings / cargo test；swift job（`macos-15`）：`rustup show` / xcframework 构建 / cargo build echo-server / swift build / swift test / `build-app.sh` / `codesign --verify --strict dist/Echo.app` / `hdiutil verify dist/Echo.dmg`；push 仅 `master`，PR 走 `pull_request`（消除同分支双跑）。rust job 从 macOS arm64 runner 移回 Linux：后者容量紧张会排队 15 分钟后取消（steps=0）。PR #9 run [52261780241](https://github.com/zephyr110/Echo/actions/runs/52261780241)（提交 `4294bb7`）：rust ✅（1m1s）、swift ✅（1m32s） |
 | 安全评审清单（`docs/security-checklist.md`） | 已签核；4 项回退/限制与 1 项部署注意（反向代理后 IP 限流）已列明 |
 
 ## 4. 与规格的偏差
 
-- **加密 FFI**：用手写 C ABI（`echo_crypto_call` / `echo_crypto_free`，JSON 载荷）替代 UniFFI；xcframework 由 `scripts/build-crypto-xcframework.sh` 生成。
-- **本地数据库**：用系统 `SQLite3` C API 替代 GRDB。
+- **加密 FFI**：用手写 C ABI（`echo_crypto_call` / `echo_crypto_free`，JSON 载荷）替代 UniFFI；xcframework 由 `scripts/build-crypto-xcframework.sh` 按宿主架构生成。
+- **本地数据库**：用系统 `SQLite3` C API 替代 GRDB；`drafts` 以 `text_enc` 加密列存储，`messages` 增加 `envelope` / `envelope_kind` 列保存出站密文信封。
+- **载荷格式**：加密体内为 `{kind, text?, file?}`，无 `v` 与 `sent_at` 字段；附件引用字段为 `id`（32 位十六进制）。
+- **安全码**：用 SHA-512 分组（排序拼接 → 逐组加组序号做 SHA-512 → 取前 5 字节模 100000），非 spec 所写 SHA-256。
+- **同步与重发**：`sync` 用独立游标 `settings.sync_cursor`（仅入站消息推进），非「本地最大 server id」；出站消息加密后持久化信封，重发原样复用（同 `client_msg_id` 幂等）。
+- **会话生命周期**：登出清空本机消息/联系人/会话/草稿/游标但保留加密身份（重登安全码不变）；同数据目录换账号登录整库清空并生成新身份。
+- **Sidecar 数据目录**：`~/Library/Application Support/Echo/server`（spec 写 `Echo/server-data`）；客户端数据目录为 `~/Library/Application Support/Echo`。
+- **上传配额**：无 per-user 上传配额，仅单文件 25 MB 上限。
 - **UI 测试**：SwiftPM 工程无 Xcode 工程与 XCUITest 冒烟，交互验证以 Swift Testing/XCTest 集成测试 + 手工验收为准。
 - **打包**：交付 `dist/Echo.app` 与 `dist/Echo.dmg`（`scripts/build-app.sh`）；签名是 ad-hoc，无 Developer ID 与公证（需 Apple 账号）。
 - **图标**：由 `scripts/make-icon.swift` 程序化绘制（蓝色渐变圆角方块 + 白色双气泡 SF Symbol），`build-app.sh` 经 `iconutil` 打包 `AppIcon.icns`。
