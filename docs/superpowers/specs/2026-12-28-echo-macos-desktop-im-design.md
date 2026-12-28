@@ -2,7 +2,7 @@
 
 - 日期：2026-12-28
 - 状态：待评审（Draft PR）
-- 基线：origin/master `32a833d`（Echo monorepo：`packages/client` React 18 + Tailwind 3 + shadcn/ui；`packages/server` Express 5 + Socket.IO + SQLite）
+- 基线：origin/main `32a833d`（原 `master`；Echo monorepo：`packages/client` React 18 + Tailwind 3 + shadcn/ui；`packages/server` Express 5 + Socket.IO + SQLite）
 - 本机环境：macOS 27.2.1 / arm64；Xcode 27.3（Swift 6.4.4）已装；Rust 工具链未装（M0 安装）
 
 ## 0. 需求约束（用户已拍板）
@@ -15,7 +15,7 @@
 
 ## 1. 现状基线与问题
 
-origin/master 已从纯 Web 的 React-IM 演进为 Echo monorepo：账号+密码认证、深浅主题、shadcn 登录/注册页、Echo logo；服务端仍为 Express + Socket.IO + SQLite（JSON 文件/SQLite 存明文）。
+origin/main（原 master）已从纯 Web 的 React-IM 演进为 Echo monorepo：账号+密码认证、深浅主题、shadcn 登录/注册页、Echo logo；服务端仍为 Express + Socket.IO + SQLite（JSON 文件/SQLite 存明文）。
 
 - 问题：消息明文存储、无客户端加密、无桌面壳、每会话 200 条截断、child effect 早于 SocketProvider 建连导致订阅丢失、笔记/视频通话/语音消息等假模块、硬编码假数据、Storybook/hygen/gh-pages 债务。
 - 结论：**客户端层推倒重构为原生 macOS 应用**；**服务端按新协议与 E2EE 重写为 Rust 单二进制**。旧 `packages/` 在 M6 验收后删除（保留 git 历史）。
@@ -367,7 +367,7 @@ apps/macos/
 ## 13. 本 spec 采用的假设（评审时确认）
 
 1. 客户端选定**原生 Swift（仅 macOS）**——依据「只开发 macOS 客户端」的取向与 Apple design / 低内存 / 快启动的硬约束；若需跨平台请评审时提出，改走 Tauri 分支（服务端/协议/E2EE 不变）。
-2. 账号体系为 username + password（沿用 origin/master 的 Echo 账号密码登录）；不做邮箱验证/找回密码。
+2. 账号体系为 username + password（沿用 main 的 Echo 账号密码登录）；不做邮箱验证/找回密码。
 3. 单设备身份（无多设备/密钥备份），作为已知限制写入 README 与产品内提示。
 4. 产品名沿用 Echo（回音）；Bundle ID 落地为 `studio.echo.app`（原暂定 `com.echo.app`；发布前如需以公司域名为准，统一替换，不影响架构）。
 5. 本地内嵌服务端用于本机演示/开发；生产为独立部署的 echo-server + wss。

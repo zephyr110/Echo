@@ -44,7 +44,7 @@
 | `cargo clippy --workspace --all-targets -- -D warnings` | 零告警 |
 | `cargo test --workspace` | **33 通过**：echo-crypto 9、echo-protocol 4、echo-server 单元 1（`SlidingWindow`）+ 集成 19（server_test 18 + e2e_encrypted 1） |
 | `swift test`（apps/macos） | **38 通过** |
-| CI（`.github/workflows/ci.yml`） | rust job（`ubuntu-latest`）：`rustup show`（按 `rust-toolchain.toml` 装 stable + rustfmt/clippy）/ fmt --check / clippy -D warnings / cargo test；swift job（`macos-15`）：`rustup show` / xcframework 构建 / cargo build echo-server / swift build / swift test / `build-app.sh` / `codesign --verify --strict dist/Echo.app` / `hdiutil verify dist/Echo.dmg`；push 仅 `master`，PR 走 `pull_request`（消除同分支双跑）。rust job 从 macOS arm64 runner 移回 Linux：后者容量紧张会排队 15 分钟后取消（steps=0）。PR #9 run [52261780241](https://github.com/zephyr110/Echo/actions/runs/52261780241)（提交 `4294bb7`）：rust ✅（1m1s）、swift ✅（1m32s） |
+| CI（`.github/workflows/ci.yml`） | rust job（`ubuntu-latest`）：`rustup show`（按 `rust-toolchain.toml` 装 stable + rustfmt/clippy）/ fmt --check / clippy -D warnings / cargo test；swift job（`macos-15`）：`rustup show` / xcframework 构建 / cargo build echo-server / swift build / swift test / `build-app.sh` / `codesign --verify --strict dist/Echo.app` / `hdiutil verify dist/Echo.dmg`；push 仅 `main`，PR 走 `pull_request`（消除同分支双跑）。rust job 从 macOS arm64 runner 移回 Linux：后者容量紧张会排队 15 分钟后取消（steps=0）。PR #9 run [52261780241](https://github.com/zephyr110/Echo/actions/runs/52261780241)（提交 `4294bb7`）：rust ✅（1m1s）、swift ✅（1m32s） |
 | 安全评审清单（`docs/security-checklist.md`） | 已签核；4 项回退/限制与 1 项部署注意（反向代理后 IP 限流）已列明 |
 
 ## 4. 与规格的偏差
