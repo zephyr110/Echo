@@ -63,13 +63,19 @@ extension JSONValue {
     }
 
     public var intValue: Int? {
-        guard case .number(let value) = self, value.isFinite, value == value.rounded() else { return nil }
+        guard case .number(let value) = self, Self.isExactInteger(value) else { return nil }
+        guard value >= Double(Int.min), value < Double(Int.max) else { return nil }
         return Int(value)
     }
 
     public var int64Value: Int64? {
-        guard case .number(let value) = self, value.isFinite, value == value.rounded() else { return nil }
+        guard case .number(let value) = self, Self.isExactInteger(value) else { return nil }
+        guard value >= -9_223_372_036_854_775_808.0, value < 9_223_372_036_854_775_808.0 else { return nil }
         return Int64(value)
+    }
+
+    private static func isExactInteger(_ value: Double) -> Bool {
+        value.isFinite && value == value.rounded()
     }
 
     public var arrayValue: [JSONValue]? {

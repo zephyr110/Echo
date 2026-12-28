@@ -147,6 +147,7 @@ public struct SyncReply: Codable, Equatable, Sendable {
 
 public struct NewMessageEvent: Codable, Equatable, Sendable {
     public let messageId: Int64
+    public let clientMsgId: String?
     public let from: String
     public let envelopeKind: String
     public let envelope: String

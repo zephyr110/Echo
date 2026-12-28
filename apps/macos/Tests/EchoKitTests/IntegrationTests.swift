@@ -5,8 +5,10 @@ final class IntegrationTests: ServerTestCase {
     @MainActor
     func testEncryptedConversationThroughLocalServer() async throws {
         let server = try await startServer()
-        let alice = try makeEngine(server: server, label: "alice")
-        let bob = try makeEngine(server: server, label: "bob")
+        let aliceDir = try makeTempDir("alice")
+        let bobDir = try makeTempDir("bob")
+        let alice = try makeEngine(server: server, label: "alice", dataDir: aliceDir)
+        let bob = try makeEngine(server: server, label: "bob", dataDir: bobDir)
         try await alice.register(username: "alice", password: "secret1", displayName: "Alice")
         try await bob.register(username: "bob", password: "secret1", displayName: "Bob")
         XCTAssertEqual(alice.phase, .synced)
@@ -48,8 +50,10 @@ final class IntegrationTests: ServerTestCase {
         for marker in [text, reply, text2] {
             XCTAssertFalse(serverBytes.containsBytes(Data(marker.utf8)), "服务端数据目录泄漏明文: \(marker)")
         }
-        let bobBytes = readAllBytes(in: server.dataDir)
-        XCTAssertFalse(bobBytes.containsBytes(Data("INTEGRATION-SECRET-MARKER-55aa".utf8)))
+        for marker in [text, reply, text2] {
+            XCTAssertFalse(readAllBytes(in: bobDir).containsBytes(Data(marker.utf8)), "Bob 本地库泄漏明文: \(marker)")
+            XCTAssertFalse(readAllBytes(in: aliceDir).containsBytes(Data(marker.utf8)), "Alice 本地库泄漏明文: \(marker)")
+        }
 
         await alice.logout()
         await bob.logout()

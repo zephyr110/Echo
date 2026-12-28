@@ -69,13 +69,19 @@ final class CryptoServiceTests: XCTestCase {
             identityKey: alice.identityKey,
             envelope: enc.envelope
         )
-        var body = try XCTUnwrap(CryptoService.envelopeBody(enc.envelope))
+        // 用已建立的会话发一条 type 1 消息，篡改密文但保留原 type
+        let reply = try crypto.encrypt(sessionPickle: inbound.sessionPickle, plaintext: "reply")
+        let type = try XCTUnwrap(CryptoService.envelopeType(reply.envelope))
+        XCTAssertEqual(type, 1)
+        let intact = try crypto.decrypt(sessionPickle: enc.sessionPickle, envelope: reply.envelope)
+        XCTAssertEqual(intact.plaintext, "reply")
+        var body = try XCTUnwrap(CryptoService.envelopeBody(reply.envelope))
         var bytes = Array(body.utf8)
         let mid = bytes.count / 2
         bytes[mid] = bytes[mid] == UInt8(ascii: "A") ? UInt8(ascii: "B") : UInt8(ascii: "A")
         body = String(decoding: bytes, as: UTF8.self)
-        let tampered = "{\"type\":1,\"body\":\"\(body)\"}"
-        XCTAssertThrowsError(try crypto.decrypt(sessionPickle: inbound.sessionPickle, envelope: tampered))
+        let tampered = "{\"type\":\(type),\"body\":\"\(body)\"}"
+        XCTAssertThrowsError(try crypto.decrypt(sessionPickle: enc.sessionPickle, envelope: tampered))
     }
 
     func testSafetyNumberSymmetricAndFormatted() throws {

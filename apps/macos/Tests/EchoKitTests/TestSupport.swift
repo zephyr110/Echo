@@ -78,7 +78,10 @@ class ServerTestCase: XCTestCase {
             }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertTrue(healthy, "echo-server 未就绪")
+        if !healthy {
+            XCTFail("echo-server 未就绪")
+            throw POSIXError(.ETIMEDOUT)
+        }
         return TestServer(url: url, dataDir: dataDir, process: process)
     }
 

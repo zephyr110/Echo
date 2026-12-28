@@ -110,7 +110,93 @@ final class M5IntegrationTests: ServerTestCase {
         XCTAssertEqual(after.status, .sent)
         try await waitUntil { alice.messagesByPeer[bobId]?.last?.payload.text == "unblocked" }
 
+        // 被拒的失败消息保留已加密信封，解除屏蔽后原样重发仍可被对方解密
+        let failed = try XCTUnwrap(alice.messagesByPeer[bobId]?.first { $0.status == .failed })
+        XCTAssertEqual(failed.payload.text, "blocked-by-alice")
+        XCTAssertNotNil(failed.envelope)
+        try await alice.resend(clientMsgId: failed.clientMsgId)
+        try await waitUntil {
+            bob.messagesByPeer[aliceId]?.contains { $0.direction == .incoming && $0.payload.text == "blocked-by-alice" } == true
+        }
+        let resent = try XCTUnwrap(alice.messagesByPeer[bobId]?.first { $0.clientMsgId == failed.clientMsgId })
+        XCTAssertEqual(resent.status, .sent)
+
         await alice.logout()
         await bob.logout()
+    }
+
+    func testLogoutClearsUserDataButKeepsIdentity() async throws {
+        let server = try await startServer()
+        let aliceDir = try makeTempDir("alice-relogin")
+        let bobDir = try makeTempDir("bob-relogin")
+        let alice = try makeEngine(server: server, label: "alice-relogin", dataDir: aliceDir)
+        let bob = try makeEngine(server: server, label: "bob-relogin", dataDir: bobDir)
+        try await alice.register(username: "alice", password: "secret1", displayName: "Alice")
+        try await bob.register(username: "bob", password: "secret1", displayName: "Bob")
+        let aliceId = try XCTUnwrap(alice.me?.id)
+        let bobId = try XCTUnwrap(bob.me?.id)
+        _ = try await alice.addContact(userId: bobId)
+        try await waitUntil { bob.contacts.contains { $0.id == aliceId } }
+
+        _ = try await alice.sendText("before logout", to: bobId)
+        try await waitUntil { bob.messagesByPeer[aliceId]?.last?.payload.text == "before logout" }
+        let before = try alice.safetyNumber(for: bobId)
+        XCTAssertEqual(try bob.safetyNumber(for: aliceId), before)
+
+        await alice.logout()
+        XCTAssertEqual(alice.phase, .loggedOut)
+        XCTAssertNil(alice.me)
+        XCTAssertTrue(alice.contacts.isEmpty)
+        XCTAssertTrue(alice.messagesByPeer.isEmpty)
+        XCTAssertTrue(alice.conversations.isEmpty)
+        XCTAssertFalse(readAllBytes(in: aliceDir).containsBytes(Data("before logout".utf8)))
+
+        try await alice.login(username: "alice", password: "secret1")
+        XCTAssertEqual(alice.phase, .synced)
+        XCTAssertEqual(alice.me?.id, aliceId)
+        _ = try await alice.sendText("after relogin", to: bobId)
+        try await waitUntil { bob.messagesByPeer[aliceId]?.last?.payload.text == "after relogin" }
+        let after = try alice.safetyNumber(for: bobId)
+        XCTAssertEqual(after, before, "同设备重登后安全码不应变化")
+        XCTAssertEqual(try bob.safetyNumber(for: aliceId), before)
+        XCTAssertTrue(bob.identityWarnings.isEmpty, "重登不应触发对方 TOFU 告警")
+
+        await alice.logout()
+        await bob.logout()
+    }
+
+    func testSwitchingAccountOnSameDataDirWipesPreviousState() async throws {
+        let server = try await startServer()
+        let sharedDir = try makeTempDir("shared-account")
+        let bob = try makeEngine(server: server, label: "bob-switch")
+        try await bob.register(username: "bob", password: "secret1", displayName: "Bob")
+        let bobId = try XCTUnwrap(bob.me?.id)
+
+        let alice = try makeEngine(server: server, label: "alice-switch", dataDir: sharedDir)
+        try await alice.register(username: "alice", password: "secret1", displayName: "Alice")
+        let aliceId = try XCTUnwrap(alice.me?.id)
+        _ = try await alice.addContact(userId: bobId)
+        _ = try await alice.sendText("alice-store-secret", to: bobId)
+        try await waitUntil { bob.messagesByPeer[aliceId]?.last?.payload.text == "alice-store-secret" }
+        let aliceSafety = try alice.safetyNumber(for: bobId)
+        await alice.shutdown()
+
+        let carol = try makeEngine(server: server, label: "carol-switch", dataDir: sharedDir)
+        try await carol.register(username: "carol", password: "secret1", displayName: "Carol")
+        XCTAssertEqual(carol.me?.username, "carol")
+        XCTAssertTrue(carol.contacts.isEmpty, "换账号后不应残留上个账号的联系人")
+        XCTAssertTrue(carol.messagesByPeer.isEmpty)
+        XCTAssertTrue(carol.conversations.isEmpty)
+        let carolId = try XCTUnwrap(carol.me?.id)
+
+        _ = try await bob.addContact(userId: carolId)
+        try await waitUntil { carol.contacts.contains { $0.id == bobId } }
+        _ = try await carol.sendText("hi bob", to: bobId)
+        try await waitUntil { bob.messagesByPeer[carolId]?.last?.payload.text == "hi bob" }
+        let carolSafety = try carol.safetyNumber(for: bobId)
+        XCTAssertNotEqual(carolSafety, aliceSafety, "换账号后应生成新加密身份")
+
+        await bob.logout()
+        await carol.logout()
     }
 }

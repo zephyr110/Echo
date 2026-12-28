@@ -9,6 +9,7 @@ public enum EngineError: Error, LocalizedError, Equatable {
     case messageNotFound
     case missingIdentityKey
     case attachmentTooLarge
+    case invalidFileId
     case insecureServerURL
 
     public var errorDescription: String? {
@@ -19,6 +20,7 @@ public enum EngineError: Error, LocalizedError, Equatable {
         case .messageNotFound: return "找不到该消息"
         case .missingIdentityKey: return "尚未获取到对方的安全码"
         case .attachmentTooLarge: return "文件超过 25 MB 上限"
+        case .invalidFileId: return "附件标识无效"
         case .insecureServerURL: return "远程服务器必须使用 https://"
         }
     }
@@ -89,6 +91,8 @@ public final class ChatEngine {
     @ObservationIgnored private var account: StoredAccount?
     @ObservationIgnored private var reconnectAttempt = 0
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    /// 每次 connectAndSync/logout 递增；过期的连接流程在 await 恢复后发现代际不符即中止
+    @ObservationIgnored private var sessionGeneration = 0
 
     public init(config: Config) throws {
         guard Config.isAllowedServerURL(config.serverURL) else { throw EngineError.insecureServerURL }
@@ -135,8 +139,42 @@ public final class ChatEngine {
         }
     }
 
+    /// 先清本地再通知服务端；网络慢或失败也不阻塞登出界面
     public func logout() async {
-        if let token { await api.logout(token: token) }
+        sessionGeneration += 1
+        let oldToken = token
+        await clearLocalSession()
+        if let oldToken {
+            let api = self.api
+            Task.detached { await api.logout(token: oldToken) }
+        }
+    }
+
+    /// 释放连接与后台任务，不动本地数据与 token（切换服务器时用）
+    public func shutdown() async {
+        sessionGeneration += 1
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        await ws?.disconnect()
+        ws = nil
+        onIncomingMessage = nil
+        lastError = nil
+        phase = .loggedOut
+    }
+
+    /// ConnectingView 上的重试入口
+    public func retryConnection() async {
+        guard token != nil else { return }
+        lastError = nil
+        do {
+            try await connectAndSync()
+        } catch {
+            // connectAndSync 内部已记录错误并调度重连
+        }
+    }
+
+    /// 清掉账号绑定的本机数据与会话状态；Olm 身份保留在同设备上，重登不换安全码
+    private func clearLocalSession() async {
         reconnectTask?.cancel()
         reconnectTask = nil
         await ws?.disconnect()
@@ -144,7 +182,7 @@ public final class ChatEngine {
         token = nil
         keychain.deleteToken()
         account = nil
-        try? db.wipe()
+        try? db.clearUserData()
         me = nil
         contacts = []
         conversations = []
@@ -167,8 +205,14 @@ public final class ChatEngine {
 
     // MARK: - 连接与同步
 
+    private func ensureCurrent(_ generation: Int) throws {
+        if generation != sessionGeneration { throw CancellationError() }
+    }
+
     private func connectAndSync() async throws {
         guard let token else { throw EngineError.notAuthenticated }
+        sessionGeneration += 1
+        let generation = sessionGeneration
         reconnectTask?.cancel()
         reconnectTask = nil
         await ws?.disconnect()
@@ -185,29 +229,43 @@ public final class ChatEngine {
         ws = client
         do {
             await client.connect()
+            try ensureCurrent(generation)
             let authData = try await client.request("auth", ["token": .string(token)])
+            try ensureCurrent(generation)
             let authOk = try decode(AuthOkData.self, from: authData)
+            // 同一数据目录换了账号：清空旧账号的身份、联系人与消息，避免串库
+            if let previousOwner = try db.setting("owner_user_id"), previousOwner != authOk.user.id {
+                try db.wipe()
+                account = nil
+                typingPeers = []
+                identityWarnings = [:]
+                blockedUserIds = []
+                messagesByPeer = [:]
+                conversations = []
+            }
+            try db.setSetting("owner_user_id", authOk.user.id)
             me = authOk.user
             for contact in authOk.contacts {
                 try db.upsertContact(contact)
             }
             let otkCount = try await publishKeys()
+            try ensureCurrent(generation)
             try await syncAll()
+            try ensureCurrent(generation)
             try? await refreshBlocks()
             if otkCount < 10 {
                 try await replenishOneTimeKeys()
+                try ensureCurrent(generation)
             }
             reconnectAttempt = 0
             lastError = nil
             phase = .synced
             refreshFromDB()
         } catch {
+            if generation != sessionGeneration { throw CancellationError() }
             lastError = error.localizedDescription
             if case WSClientError.server(let code, _) = error, code == "AUTH_INVALID" {
-                self.token = nil
-                self.me = nil
-                keychain.deleteToken()
-                phase = .loggedOut
+                await clearLocalSession()
                 throw error
             }
             if config.autoReconnect, self.token != nil {
@@ -299,7 +357,8 @@ public final class ChatEngine {
 
     private func syncAll() async throws {
         let client = try requireWS()
-        var afterId = try db.maxServerId()
+        var afterId = try db.syncCursor()
+        var stored = false
         while true {
             let data = try await client.request("sync", [
                 "after_id": .number(Double(afterId)),
@@ -307,16 +366,20 @@ public final class ChatEngine {
             ])
             let page = try decode(SyncReply.self, from: data)
             for dto in page.messages {
-                try await processIncoming(dto: dto)
+                try await processIncoming(dto: dto, live: false, refresh: false)
                 afterId = max(afterId, dto.id)
+                try db.setSyncCursor(afterId)
+                stored = true
             }
             if !page.hasMore { break }
         }
+        if stored { refreshFromDB() }
     }
 
     // MARK: - 入站解密
 
-    private func processIncoming(dto: MessageDto) async throws {
+    private func processIncoming(dto: MessageDto, live: Bool, refresh: Bool = true) async throws {
+        if try db.messageExists(serverId: dto.id) { return }
         let clientMsgId = dto.clientMsgId ?? "srv-\(dto.id)"
         if try db.messageExists(clientMsgId: clientMsgId) { return }
         let peerId = dto.from
@@ -356,8 +419,9 @@ public final class ChatEngine {
             readAt: dto.readAt
         )
         try db.insertMessage(message)
-        refreshFromDB()
-        if let stored = try? db.message(clientMsgId: clientMsgId) {
+        if refresh { refreshFromDB() }
+        // 离线补拉的历史消息不弹本地通知，只有实时推送才通知
+        if live, let stored = try? db.message(clientMsgId: clientMsgId) {
             onIncomingMessage?(stored)
         }
         if activePeerID == peerId {
@@ -429,18 +493,11 @@ public final class ChatEngine {
         try await send(payload: .makeText(text), to: peerId)
     }
 
-    /// 乐观发送：先落库 pending，再加密发送；失败标 failed 可 resend（client_msg_id 幂等）。
+    /// 乐观发送：先落库 pending，再加密发送并把信封存回该行；失败标 failed 可 resend（client_msg_id 幂等）。
     @discardableResult
     public func send(payload: MessagePayload, to peerId: String) async throws -> StoredMessage {
         let client = try requireWS()
         let clientMsgId = UUID().uuidString.lowercased()
-        let encrypted: (envelope: String, kind: String)
-        do {
-            encrypted = try await encryptForPeer(peerId: peerId, payload: payload)
-        } catch {
-            lastError = error.localizedDescription
-            throw error
-        }
         let pending = StoredMessage(
             clientMsgId: clientMsgId,
             peerId: peerId,
@@ -451,7 +508,10 @@ public final class ChatEngine {
         )
         _ = try db.insertMessage(pending)
         refreshFromDB()
+        let encrypted: (envelope: String, kind: String)
         do {
+            encrypted = try await encryptForPeer(peerId: peerId, payload: payload)
+            try db.setOutgoingEnvelope(clientMsgId: clientMsgId, envelope: encrypted.envelope, envelopeKind: encrypted.kind)
             let reply = try await client.request("message.send", [
                 "client_msg_id": .string(clientMsgId),
                 "to": .string(peerId),
@@ -475,7 +535,14 @@ public final class ChatEngine {
         guard let message = try db.message(clientMsgId: clientMsgId), message.direction == .outgoing else {
             throw EngineError.messageNotFound
         }
-        let encrypted = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
+        guard message.status != .sent else { return }
+        let encrypted: (envelope: String, kind: String)
+        if let envelope = message.envelope, let kind = message.envelopeKind {
+            encrypted = (envelope, kind)
+        } else {
+            encrypted = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
+            try db.setOutgoingEnvelope(clientMsgId: clientMsgId, envelope: encrypted.envelope, envelopeKind: encrypted.kind)
+        }
         try db.updateMessage(clientMsgId: clientMsgId, status: .pending, serverId: nil, createdAt: nil)
         refreshFromDB()
         do {
@@ -536,10 +603,12 @@ public final class ChatEngine {
     public func sendAttachment(_ fileURL: URL, to peerId: String) async throws -> StoredMessage {
         let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         let fileSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-        guard fileSize <= Int64(Self.maxAttachmentBytes) else { throw EngineError.attachmentTooLarge }
+        let maxBytes = Self.maxAttachmentBytes
+        guard fileSize <= Int64(maxBytes) else { throw EngineError.attachmentTooLarge }
         guard let token else { throw EngineError.notAuthenticated }
         let prepared = try await Task.detached(priority: .userInitiated) {
             let data = try Data(contentsOf: fileURL)
+            guard data.count <= maxBytes else { throw EngineError.attachmentTooLarge }
             let key = try AESGCMBox.randomBytes(32)
             let nonce = try AESGCMBox.randomBytes(12)
             let sealed = try AESGCMBox.seal(data, key: key, nonce: nonce)
@@ -568,12 +637,13 @@ public final class ChatEngine {
 
     /// 下载并用 FileRef 里的密钥解密，明文再以本地主密钥加密后缓存到 dataDir/attachments/<id>。
     public func attachmentData(for file: FileRef) async throws -> Data {
+        guard Self.isCacheableFileId(file.id) else { throw EngineError.invalidFileId }
         if let cached = cachedAttachment(fileId: file.id) { return cached }
         guard let token else { throw EngineError.notAuthenticated }
-        let sealed = try await api.downloadFile(id: file.id, token: token)
-        guard let key = Data(base64Encoded: file.key) else {
+        guard let key = Data(base64Encoded: file.key), key.count == 32 else {
             throw CipherError(message: "invalid file key")
         }
+        let sealed = try await api.downloadFile(id: file.id, token: token)
         let plain = try await Task.detached(priority: .userInitiated) {
             try AESGCMBox.open(sealed, key: key)
         }.value
@@ -702,12 +772,13 @@ public final class ChatEngine {
     // MARK: - 服务端事件
 
     private func handle(event: EventFrame) {
+        guard token != nil else { return }
         switch event.event {
         case "message.new":
             guard let newMessage = try? decode(NewMessageEvent.self, from: event.data) else { return }
             let dto = MessageDto(
                 id: newMessage.messageId,
-                clientMsgId: nil,
+                clientMsgId: newMessage.clientMsgId,
                 from: newMessage.from,
                 to: me?.id ?? "",
                 envelopeKind: newMessage.envelopeKind,
@@ -718,7 +789,7 @@ public final class ChatEngine {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    try await self.processIncoming(dto: dto)
+                    try await self.processIncoming(dto: dto, live: true)
                 } catch {
                     self.lastError = error.localizedDescription
                 }
@@ -745,6 +816,7 @@ public final class ChatEngine {
         case "contact.removed":
             guard let removed = try? decode(ContactRemovedEvent.self, from: event.data) else { return }
             try? db.removeContact(userId: removed.userId)
+            identityWarnings.removeValue(forKey: removed.userId)
             refreshFromDB()
         default:
             break

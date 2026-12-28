@@ -38,6 +38,8 @@ public struct Sidecar: Sendable {
             if await api.health() { return process }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        return process
+        // 超时不可用：回收自己拉起的进程，由调用方按连接失败处理
+        if process.isRunning { process.terminate() }
+        return nil
     }
 }

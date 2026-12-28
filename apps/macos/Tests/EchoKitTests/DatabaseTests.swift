@@ -86,6 +86,10 @@ final class DatabaseTests: XCTestCase {
         XCTAssertTrue(contacts[0].online)
         XCTAssertEqual(try db.contactIdentityKey(userId: "u1"), "IDKEY-1")
         XCTAssertNil(try db.contactIdentityKey(userId: "nobody"))
+        // 先收到密钥、后加联系人（或尚无资料）也要能写入身份码
+        try db.setContactIdentityKey(userId: "ghost", identityKey: "IDKEY-G")
+        XCTAssertEqual(try db.contactIdentityKey(userId: "ghost"), "IDKEY-G")
+        XCTAssertTrue(try db.contacts().contains { $0.id == "u1" && $0.username == "bob" && $0.displayName == "Bob" })
 
         let pickle = JSONValue.object(["session": .string("SESSION-SECRET-42")])
         try db.saveSession(peerId: "u1", pickle: pickle)
@@ -93,6 +97,7 @@ final class DatabaseTests: XCTestCase {
         try db.deleteSession(peerId: "u1")
         XCTAssertNil(try db.loadSession(peerId: "u1"))
         try db.removeContact(userId: "u1")
+        try db.removeContact(userId: "ghost")
         XCTAssertTrue(try db.contacts().isEmpty)
         db.close()
         let raw = readAllBytes(in: dir)
@@ -146,10 +151,118 @@ final class DatabaseTests: XCTestCase {
         let dir = try makeTempDir("db")
         let db = try openDB(dir)
         try db.saveAccount(StoredAccount(identityKey: "k", signingKey: "s", pickle: .object([:])))
+        try db.setSetting("owner_user_id", "u1")
         try db.insertMessage(StoredMessage(clientMsgId: "m", serverId: 1, peerId: "u", direction: .incoming, payload: .makeText("hi"), status: .received, createdAt: 1))
         try db.wipe()
         XCTAssertNil(try db.loadAccount())
+        XCTAssertNil(try db.setting("owner_user_id"))
         XCTAssertTrue(try db.messages(peerId: "u").isEmpty)
         db.close()
+    }
+
+    func testClearUserDataKeepsIdentityAndWipesAccountTables() throws {
+        let dir = try makeTempDir("db")
+        let db = try openDB(dir)
+        let account = StoredAccount(identityKey: "k", signingKey: "s", pickle: .object(["p": .string("P")]))
+        try db.saveAccount(account)
+        try db.setSetting("owner_user_id", "u1")
+        try db.setSyncCursor(42)
+        try db.upsertContact(UserPublic(id: "u1", username: "bob", displayName: "Bob"))
+        try db.setContactIdentityKey(userId: "u1", identityKey: "IDKEY-1")
+        try db.saveSession(peerId: "u1", pickle: .object([:]))
+        try db.setDraft(peerId: "u1", text: "草稿")
+        _ = try db.insertMessage(StoredMessage(clientMsgId: "m", serverId: 1, peerId: "u1", direction: .incoming, payload: .makeText("hi"), status: .received, createdAt: 1))
+
+        try db.clearUserData()
+        XCTAssertEqual(try db.loadAccount(), account)
+        XCTAssertEqual(try db.setting("owner_user_id"), "u1")
+        XCTAssertEqual(try db.syncCursor(), 0)
+        XCTAssertTrue(try db.contacts().isEmpty)
+        XCTAssertNil(try db.loadSession(peerId: "u1"))
+        XCTAssertNil(try db.draft(peerId: "u1"))
+        XCTAssertTrue(try db.messages(peerId: "u1").isEmpty)
+        db.close()
+    }
+
+    func testDraftEncryptedAtRest() throws {
+        let dir = try makeTempDir("draft")
+        let key = try AESGCMBox.randomBytes(32)
+        let path = dir.appendingPathComponent("echo.sqlite").path
+        let db = try EchoDB(path: path, key: key)
+        try db.setDraft(peerId: "u1", text: "草稿明文 MARKER-1234")
+        XCTAssertEqual(try db.draft(peerId: "u1"), "草稿明文 MARKER-1234")
+        db.close()
+        XCTAssertFalse(readAllBytes(in: dir).containsBytes(Data("MARKER-1234".utf8)))
+        let reopened = try EchoDB(path: path, key: key)
+        XCTAssertEqual(try reopened.draft(peerId: "u1"), "草稿明文 MARKER-1234")
+        reopened.close()
+    }
+
+    func testOutgoingEnvelopePersistedAcrossStatusUpdates() throws {
+        let dir = try makeTempDir("db")
+        let db = try openDB(dir)
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "o1", peerId: "bob", direction: .outgoing,
+            payload: .makeText("hi"), status: .pending, createdAt: 1
+        ))
+        XCTAssertNil(try db.message(clientMsgId: "o1")?.envelope)
+        try db.setOutgoingEnvelope(clientMsgId: "o1", envelope: "ENV-1", envelopeKind: "prekey")
+        XCTAssertEqual(try db.message(clientMsgId: "o1")?.envelope, "ENV-1")
+        XCTAssertEqual(try db.message(clientMsgId: "o1")?.envelopeKind, "prekey")
+        try db.updateMessage(clientMsgId: "o1", status: .failed, serverId: nil, createdAt: nil)
+        XCTAssertEqual(try db.message(clientMsgId: "o1")?.envelope, "ENV-1", "失败状态不应清掉信封")
+        try db.updateMessage(clientMsgId: "o1", status: .sent, serverId: 5, createdAt: 2)
+        XCTAssertEqual(try db.message(clientMsgId: "o1")?.envelopeKind, "prekey")
+        // 重复写入缺省信封的同一行不应覆盖已有信封
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "o1", serverId: 5, peerId: "bob", direction: .outgoing,
+            payload: .makeText("hi"), status: .sent, createdAt: 2
+        ))
+        XCTAssertEqual(try db.message(clientMsgId: "o1")?.envelope, "ENV-1")
+        db.close()
+    }
+
+    func testSyncCursorIndependentOfOutgoingServerIds() throws {
+        let dir = try makeTempDir("db")
+        let db = try openDB(dir)
+        XCTAssertEqual(try db.syncCursor(), 0)
+        XCTAssertFalse(try db.messageExists(serverId: 10))
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "in1", serverId: 10, peerId: "u", direction: .incoming,
+            payload: .makeText("x"), status: .received, createdAt: 1
+        ))
+        XCTAssertTrue(try db.messageExists(serverId: 10))
+        XCTAssertFalse(try db.messageExists(serverId: 11))
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "out1", serverId: 25, peerId: "u", direction: .outgoing,
+            payload: .makeText("y"), status: .sent, createdAt: 2
+        ))
+        XCTAssertEqual(try db.maxServerId(), 25)
+        XCTAssertEqual(try db.syncCursor(), 0, "自己的出站大 id 不应推动入站同步游标")
+        try db.setSyncCursor(10)
+        XCTAssertEqual(try db.syncCursor(), 10)
+        try db.setSyncCursor(25)
+        XCTAssertEqual(try db.syncCursor(), 25)
+        db.close()
+    }
+
+    func testUndecodableRowDegradesToUndecryptable() throws {
+        let dir = try makeTempDir("corrupt")
+        let path = dir.appendingPathComponent("echo.sqlite").path
+        do {
+            let db = try EchoDB(path: path, key: try AESGCMBox.randomBytes(32))
+            _ = try db.insertMessage(StoredMessage(
+                clientMsgId: "c1", serverId: 7, peerId: "bob", direction: .incoming,
+                payload: .makeText("secret"), status: .received, createdAt: 9
+            ))
+            db.close()
+        }
+        let wrong = try EchoDB(path: path, key: try AESGCMBox.randomBytes(32))
+        let messages = try wrong.messages(peerId: "bob")
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(messages[0].payload, .undecryptable)
+        XCTAssertNotNil(try wrong.conversationSummaries().first?.lastMessage)
+        XCTAssertNotNil(try wrong.message(clientMsgId: "c1"))
+        wrong.close()
     }
 }

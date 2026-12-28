@@ -49,6 +49,7 @@ final class FixturesTests: XCTestCase {
         XCTAssertEqual(frame.event, "message.new")
         let event = try EchoJSON.decoder.decode(NewMessageEvent.self, from: JSONEncoder().encode(frame.data))
         XCTAssertEqual(event.messageId, 42)
+        XCTAssertEqual(event.clientMsgId, "m-1")
     }
 
     func testDecodePayloadFixtures() throws {

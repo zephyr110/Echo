@@ -41,9 +41,11 @@ public struct KeychainStore: Sendable {
         return key
     }
 
+    /// 只有确认「哪里都没有」才返回 nil；Keychain 读取出错时上抛，避免新建主密钥覆盖旧加密库
     public func loadMasterKey() throws -> Data? {
-        if effectiveSecurity, let data = readKeychain(account: "master_key") { return data }
-        return try? Data(contentsOf: fallbackURL)
+        if effectiveSecurity, let data = try readKeychain(account: "master_key") { return data }
+        guard FileManager.default.fileExists(atPath: fallbackURL.path) else { return nil }
+        return try Data(contentsOf: fallbackURL)
     }
 
     public func storeMasterKey(_ key: Data) throws {
@@ -52,7 +54,7 @@ public struct KeychainStore: Sendable {
     }
 
     public func loadToken() -> String? {
-        if effectiveSecurity, let data = readKeychain(account: "session_token") {
+        if effectiveSecurity, let data = try? readKeychain(account: "session_token") {
             return String(data: data, encoding: .utf8)
         }
         guard let data = try? Data(contentsOf: tokenURL) else { return nil }
@@ -83,13 +85,17 @@ public struct KeychainStore: Sendable {
         ]
     }
 
-    private func readKeychain(account: String) -> Data? {
+    private func readKeychain(account: String) throws -> Data? {
         var query = keychainQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-        return item as? Data
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data else {
+            throw KeychainError(message: "keychain read failed (\(status))")
+        }
+        return data
     }
 
     private func writeKeychain(account: String, data: Data) -> Bool {

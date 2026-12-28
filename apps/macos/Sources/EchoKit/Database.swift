@@ -47,6 +47,9 @@ public struct StoredMessage: Equatable, Sendable, Identifiable {
     public var status: Status
     public var createdAt: Int64
     public var readAt: Int64?
+    /// 出站消息加密时的信封；重发原样发送，避免棘轮已前进后对方解不出新会话
+    public var envelope: String?
+    public var envelopeKind: String?
 
     public var id: Int64 { localId }
 
@@ -59,7 +62,9 @@ public struct StoredMessage: Equatable, Sendable, Identifiable {
         payload: MessagePayload,
         status: Status = .pending,
         createdAt: Int64,
-        readAt: Int64? = nil
+        readAt: Int64? = nil,
+        envelope: String? = nil,
+        envelopeKind: String? = nil
     ) {
         self.localId = localId
         self.clientMsgId = clientMsgId
@@ -70,6 +75,8 @@ public struct StoredMessage: Equatable, Sendable, Identifiable {
         self.status = status
         self.createdAt = createdAt
         self.readAt = readAt
+        self.envelope = envelope
+        self.envelopeKind = envelopeKind
     }
 }
 
@@ -88,7 +95,7 @@ public final class EchoDB: @unchecked Sendable {
     private let key: Data
     private let lock = NSLock()
 
-    private static let messageColumns = "local_id, client_msg_id, server_id, peer_id, direction, payload_enc, status, created_at, read_at"
+    private static let messageColumns = "local_id, client_msg_id, server_id, peer_id, direction, payload_enc, status, created_at, read_at, envelope, envelope_kind"
 
     public init(path: String, key: Data) throws {
         guard key.count == 32 else { throw DatabaseError(message: "db key must be 32 bytes") }
@@ -144,7 +151,9 @@ public final class EchoDB: @unchecked Sendable {
             payload_enc BLOB NOT NULL,
             status TEXT NOT NULL,
             created_at INTEGER NOT NULL,
-            read_at INTEGER
+            read_at INTEGER,
+            envelope TEXT,
+            envelope_kind TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_messages_peer_created ON messages (peer_id, created_at, local_id);
         CREATE TABLE IF NOT EXISTS olm_account (
@@ -159,10 +168,38 @@ public final class EchoDB: @unchecked Sendable {
         );
         CREATE TABLE IF NOT EXISTS drafts (
             peer_id TEXT PRIMARY KEY,
-            text TEXT NOT NULL,
+            text_enc BLOB NOT NULL,
             updated_at INTEGER NOT NULL DEFAULT 0
         );
         """)
+        try ensureColumn("messages", "envelope", "TEXT")
+        try ensureColumn("messages", "envelope_kind", "TEXT")
+        try migratePlaintextDrafts()
+    }
+
+    private func ensureColumn(_ table: String, _ column: String, _ definition: String) throws {
+        let statement = try prepare("PRAGMA table_info(\(table))")
+        defer { sqlite3_finalize(statement) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if columnText(statement, 1) == column { return }
+        }
+        try exec("ALTER TABLE \(table) ADD COLUMN \(column) \(definition)")
+    }
+
+    /// 旧库里的明文草稿表直接丢弃重建，不留明文
+    private func migratePlaintextDrafts() throws {
+        let statement = try prepare("PRAGMA table_info(drafts)")
+        var legacy = false
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if columnText(statement, 1) == "text" { legacy = true }
+        }
+        sqlite3_finalize(statement)
+        if legacy {
+            try exec("""
+            DROP TABLE drafts;
+            CREATE TABLE drafts (peer_id TEXT PRIMARY KEY, text_enc BLOB NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0);
+            """)
+        }
     }
 
     // MARK: - Low-level helpers
@@ -386,7 +423,13 @@ public final class EchoDB: @unchecked Sendable {
     public func setContactIdentityKey(userId: String, identityKey: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        let statement = try prepare("UPDATE contacts SET identity_key = ?2, updated_at = ?3 WHERE user_id = ?1")
+        let statement = try prepare("""
+        INSERT INTO contacts (user_id, username, display_name, online, identity_key, updated_at)
+        VALUES (?1, '', '', 0, ?2, ?3)
+        ON CONFLICT(user_id) DO UPDATE SET
+            identity_key = excluded.identity_key,
+            updated_at = excluded.updated_at
+        """)
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, userId)
         bindText(statement, 2, identityKey)
@@ -415,10 +458,16 @@ public final class EchoDB: @unchecked Sendable {
 
     // MARK: - Messages
 
-    private func messageFromRow(_ statement: OpaquePointer) throws -> StoredMessage {
-        let blob = columnBlob(statement, 5) ?? Data()
-        let payloadData = try decrypt(blob)
-        let payload = try EchoJSON.decoder.decode(MessagePayload.self, from: payloadData)
+    /// 单行解密失败只把该行降级为「无法解密」，不拖垮整个会话列表
+    private func messageFromRow(_ statement: OpaquePointer) -> StoredMessage {
+        let payload: MessagePayload
+        if let blob = columnBlob(statement, 5),
+           let data = try? decrypt(blob),
+           let decoded = try? EchoJSON.decoder.decode(MessagePayload.self, from: data) {
+            payload = decoded
+        } else {
+            payload = .undecryptable
+        }
         return StoredMessage(
             localId: sqlite3_column_int64(statement, 0),
             clientMsgId: columnText(statement, 1) ?? "",
@@ -428,7 +477,9 @@ public final class EchoDB: @unchecked Sendable {
             payload: payload,
             status: StoredMessage.Status(rawValue: columnText(statement, 6) ?? "received") ?? .received,
             createdAt: sqlite3_column_int64(statement, 7),
-            readAt: columnOptInt(statement, 8)
+            readAt: columnOptInt(statement, 8),
+            envelope: columnText(statement, 9),
+            envelopeKind: columnText(statement, 10)
         )
     }
 
@@ -439,14 +490,16 @@ public final class EchoDB: @unchecked Sendable {
         defer { lock.unlock() }
         let blob = try encrypt(EchoJSON.encoder.encode(message.payload))
         let statement = try prepare("""
-        INSERT INTO messages (client_msg_id, server_id, peer_id, direction, payload_enc, status, created_at, read_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        INSERT INTO messages (client_msg_id, server_id, peer_id, direction, payload_enc, status, created_at, read_at, envelope, envelope_kind)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
         ON CONFLICT(client_msg_id) DO UPDATE SET
-            server_id = excluded.server_id,
+            server_id = COALESCE(excluded.server_id, messages.server_id),
             payload_enc = excluded.payload_enc,
             status = excluded.status,
             created_at = excluded.created_at,
-            read_at = COALESCE(excluded.read_at, messages.read_at)
+            read_at = COALESCE(excluded.read_at, messages.read_at),
+            envelope = COALESCE(excluded.envelope, messages.envelope),
+            envelope_kind = COALESCE(excluded.envelope_kind, messages.envelope_kind)
         """)
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, message.clientMsgId)
@@ -457,6 +510,8 @@ public final class EchoDB: @unchecked Sendable {
         bindText(statement, 6, message.status.rawValue)
         bindInt(statement, 7, message.createdAt)
         bindOptInt(statement, 8, message.readAt)
+        bindOptText(statement, 9, message.envelope)
+        bindOptText(statement, 10, message.envelopeKind)
         try stepDone(statement)
 
         let lookup = try prepare("SELECT local_id FROM messages WHERE client_msg_id = ?1")
@@ -493,7 +548,7 @@ public final class EchoDB: @unchecked Sendable {
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, clientMsgId)
         guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
-        return try messageFromRow(statement)
+        return messageFromRow(statement)
     }
 
     public func messageExists(clientMsgId: String) throws -> Bool {
@@ -502,6 +557,15 @@ public final class EchoDB: @unchecked Sendable {
         let statement = try prepare("SELECT 1 FROM messages WHERE client_msg_id = ?1 LIMIT 1")
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, clientMsgId)
+        return sqlite3_step(statement) == SQLITE_ROW
+    }
+
+    public func messageExists(serverId: Int64) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("SELECT 1 FROM messages WHERE server_id = ?1 LIMIT 1")
+        defer { sqlite3_finalize(statement) }
+        bindInt(statement, 1, serverId)
         return sqlite3_step(statement) == SQLITE_ROW
     }
 
@@ -516,7 +580,7 @@ public final class EchoDB: @unchecked Sendable {
         bindText(statement, 1, peerId)
         var result: [StoredMessage] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            result.append(try messageFromRow(statement))
+            result.append(messageFromRow(statement))
         }
         return result
     }
@@ -533,7 +597,7 @@ public final class EchoDB: @unchecked Sendable {
         defer { sqlite3_finalize(statement) }
         var result: [StoredMessage] = []
         while result.count < limit, sqlite3_step(statement) == SQLITE_ROW {
-            let message = try messageFromRow(statement)
+            let message = messageFromRow(statement)
             let matchesText = message.payload.text?.localizedCaseInsensitiveContains(needle) == true
             let matchesFile = message.payload.file?.name.localizedCaseInsensitiveContains(needle) == true
             if matchesText || matchesFile {
@@ -611,6 +675,28 @@ public final class EchoDB: @unchecked Sendable {
         return sqlite3_column_int64(statement, 0)
     }
 
+    /// 入站同步游标独立于本地已见最大 server_id：自己发出的消息 id 更大时不能跳过对方更小的入站消息
+    public func syncCursor() throws -> Int64 {
+        Int64(try setting("sync_cursor") ?? "0") ?? 0
+    }
+
+    public func setSyncCursor(_ cursor: Int64) throws {
+        try setSetting("sync_cursor", String(cursor))
+    }
+
+    public func setOutgoingEnvelope(clientMsgId: String, envelope: String, envelopeKind: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("""
+        UPDATE messages SET envelope = ?2, envelope_kind = ?3 WHERE client_msg_id = ?1
+        """)
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, clientMsgId)
+        bindText(statement, 2, envelope)
+        bindText(statement, 3, envelopeKind)
+        try stepDone(statement)
+    }
+
     private func lastMessageLocked(peerId: String) throws -> StoredMessage? {
         let statement = try prepare("""
         SELECT \(Self.messageColumns) FROM messages
@@ -619,7 +705,7 @@ public final class EchoDB: @unchecked Sendable {
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, peerId)
         guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
-        return try messageFromRow(statement)
+        return messageFromRow(statement)
     }
 
     public func conversationSummaries() throws -> [ConversationSummary] {
@@ -673,24 +759,25 @@ public final class EchoDB: @unchecked Sendable {
     public func draft(peerId: String) throws -> String? {
         lock.lock()
         defer { lock.unlock() }
-        let statement = try prepare("SELECT text FROM drafts WHERE peer_id = ?1")
+        let statement = try prepare("SELECT text_enc FROM drafts WHERE peer_id = ?1")
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, peerId)
-        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
-        return columnText(statement, 0)
+        guard sqlite3_step(statement) == SQLITE_ROW, let blob = columnBlob(statement, 0) else { return nil }
+        return String(data: try decrypt(blob), encoding: .utf8)
     }
 
     public func setDraft(peerId: String, text: String?) throws {
         lock.lock()
         defer { lock.unlock() }
         if let text {
+            let blob = try encrypt(Data(text.utf8))
             let statement = try prepare("""
-            INSERT INTO drafts (peer_id, text, updated_at) VALUES (?1, ?2, ?3)
-            ON CONFLICT(peer_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at
+            INSERT INTO drafts (peer_id, text_enc, updated_at) VALUES (?1, ?2, ?3)
+            ON CONFLICT(peer_id) DO UPDATE SET text_enc = excluded.text_enc, updated_at = excluded.updated_at
             """)
             defer { sqlite3_finalize(statement) }
             bindText(statement, 1, peerId)
-            bindText(statement, 2, text)
+            bindBlob(statement, 2, blob)
             bindInt(statement, 3, nowMillis())
             try stepDone(statement)
         } else {
@@ -701,10 +788,30 @@ public final class EchoDB: @unchecked Sendable {
         }
     }
 
-    /// 登出时清掉账号绑定的全部本地数据（保留 settings）
+    /// 登出/凭据失效时清掉账号数据，保留 Olm 身份与设置：同设备重登不换安全码
+    public func clearUserData() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("""
+        DELETE FROM messages;
+        DELETE FROM olm_sessions;
+        DELETE FROM contacts;
+        DELETE FROM drafts;
+        DELETE FROM settings WHERE key = 'sync_cursor';
+        """)
+    }
+
+    /// 换账号或彻底重置时连身份与会话配置一起清除
     public func wipe() throws {
         lock.lock()
         defer { lock.unlock() }
-        try exec("DELETE FROM messages; DELETE FROM olm_sessions; DELETE FROM olm_account; DELETE FROM contacts; DELETE FROM drafts;")
+        try exec("""
+        DELETE FROM messages;
+        DELETE FROM olm_sessions;
+        DELETE FROM olm_account;
+        DELETE FROM contacts;
+        DELETE FROM drafts;
+        DELETE FROM settings;
+        """)
     }
 }

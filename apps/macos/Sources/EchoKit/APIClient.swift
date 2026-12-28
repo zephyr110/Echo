@@ -31,7 +31,7 @@ public struct APIClient: Sendable {
 
     public var wsURL: URL {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) ?? URLComponents()
-        components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
+        components.scheme = baseURL.scheme?.lowercased() == "https" ? "wss" : "ws"
         var path = components.path
         if path.hasSuffix("/") { path.removeLast() }
         components.path = path + "/ws"
