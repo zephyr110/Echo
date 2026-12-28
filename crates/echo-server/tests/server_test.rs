@@ -1,0 +1,742 @@
+use std::io::Read;
+use std::time::Duration;
+
+use echo_protocol::*;
+use echo_server::state::{AppState, Config};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tokio_tungstenite::tungstenite::Message;
+
+struct TestServer {
+    addr: String,
+    _dir: TempDir,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+async fn start_server() -> TestServer {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        bind: "127.0.0.1:0".into(),
+        data_dir: dir.path().to_path_buf(),
+        token_ttl_days: 30,
+    };
+    let state = AppState::new(config).unwrap();
+    let app = echo_server::build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    TestServer { addr, _dir: dir, handle }
+}
+
+fn ureq_result(result: Result<ureq::Response, ureq::Error>) -> (u16, Value) {
+    match result {
+        Ok(resp) => {
+            let status = resp.status();
+            let text = resp.into_string().unwrap_or_default();
+            (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            (code, serde_json::from_str(&text).unwrap_or(Value::Null))
+        }
+        Err(e) => panic!("http error: {e}"),
+    }
+}
+
+async fn post_json(addr: &str, path: &str, token: Option<&str>, body: &Value) -> (u16, Value) {
+    let url = format!("http://{addr}{path}");
+    let token = token.map(str::to_string);
+    let body = body.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut req = ureq::post(&url).set("Content-Type", "application/json");
+        if let Some(t) = &token {
+            req = req.set("Authorization", &format!("Bearer {t}"));
+        }
+        ureq_result(req.send_string(&body.to_string()))
+    })
+    .await
+    .unwrap()
+}
+
+async fn get_json(addr: &str, path: &str, token: Option<&str>) -> (u16, Value) {
+    let url = format!("http://{addr}{path}");
+    let token = token.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        let mut req = ureq::get(&url);
+        if let Some(t) = &token {
+            req = req.set("Authorization", &format!("Bearer {t}"));
+        }
+        ureq_result(req.call())
+    })
+    .await
+    .unwrap()
+}
+
+async fn post_bytes(addr: &str, path: &str, token: Option<&str>, bytes: Vec<u8>) -> (u16, Value) {
+    let url = format!("http://{addr}{path}");
+    let token = token.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        let mut req = ureq::post(&url).set("Content-Type", "application/octet-stream");
+        if let Some(t) = &token {
+            req = req.set("Authorization", &format!("Bearer {t}"));
+        }
+        ureq_result(req.send_bytes(&bytes))
+    })
+    .await
+    .unwrap()
+}
+
+async fn get_bytes(addr: &str, path: &str, token: Option<&str>) -> (u16, Vec<u8>) {
+    let url = format!("http://{addr}{path}");
+    let token = token.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        let mut req = ureq::get(&url);
+        if let Some(t) = &token {
+            req = req.set("Authorization", &format!("Bearer {t}"));
+        }
+        match req.call() {
+            Ok(resp) => {
+                let status = resp.status();
+                let mut buf = Vec::new();
+                resp.into_reader().read_to_end(&mut buf).unwrap();
+                (status, buf)
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let mut buf = Vec::new();
+                resp.into_reader().read_to_end(&mut buf).unwrap_or(0);
+                (code, buf)
+            }
+            Err(e) => panic!("http error: {e}"),
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn register(addr: &str, username: &str) -> (String, Value) {
+    let (status, body) = post_json(
+        addr,
+        "/api/auth/register",
+        None,
+        &json!({"username": username, "password": "secret1"}),
+    )
+    .await;
+    assert_eq!(status, 200, "register failed: {body}");
+    (
+        body["token"].as_str().unwrap().to_string(),
+        body["user"].clone(),
+    )
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct WsClient {
+    ws: Ws,
+    events: Vec<Value>,
+    id_counter: u32,
+}
+
+impl WsClient {
+    async fn connect(addr: &str) -> Self {
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        Self { ws, events: Vec::new(), id_counter: 0 }
+    }
+
+    async fn send_raw(&mut self, text: &str) {
+        self.ws.send(Message::Text(text.into())).await.unwrap();
+    }
+
+    async fn recv_json(&mut self) -> Value {
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), self.ws.next())
+                .await
+                .expect("ws frame timeout")
+                .expect("ws closed")
+                .expect("ws error");
+            if let Message::Text(t) = msg {
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    async fn request(&mut self, kind: &str, data: Value) -> Value {
+        self.id_counter += 1;
+        let id = format!("r{}", self.id_counter);
+        self.send_raw(&json!({"id": id, "type": kind, "data": data}).to_string())
+            .await;
+        loop {
+            let frame = self.recv_json().await;
+            if frame["type"] == "reply" && frame["id"] == id.as_str() {
+                return frame;
+            }
+            if frame["type"] == "event" {
+                self.events.push(frame);
+            }
+        }
+    }
+
+    async fn request_ok(&mut self, kind: &str, data: Value) -> Value {
+        let r = self.request(kind, data).await;
+        assert_eq!(r["ok"], true, "expected ok for {kind}: {r}");
+        r["data"].clone()
+    }
+
+    async fn request_err(&mut self, kind: &str, data: Value) -> String {
+        let r = self.request(kind, data).await;
+        assert_eq!(r["ok"], false, "expected error for {kind}: {r}");
+        r["error"]["code"].as_str().unwrap_or_default().to_string()
+    }
+
+    async fn auth(&mut self, token: &str) -> Value {
+        self.request_ok("auth", json!({"token": token})).await
+    }
+
+    async fn wait_event(&mut self, name: &str) -> Value {
+        if let Some(pos) = self.events.iter().position(|e| e["event"] == name) {
+            return self.events.remove(pos);
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for event {name}");
+            let msg = tokio::time::timeout(remaining, self.ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for event {name}"))
+                .expect("ws closed")
+                .expect("ws error");
+            if let Message::Text(t) = msg {
+                let frame: Value = serde_json::from_str(t.as_str()).unwrap();
+                if frame["type"] == "event" {
+                    if frame["event"] == name {
+                        return frame;
+                    }
+                    self.events.push(frame);
+                }
+            }
+        }
+    }
+
+    async fn expect_no_event(&mut self, name: &str, wait_ms: u64) {
+        assert!(
+            self.events.iter().all(|e| e["event"] != name),
+            "unexpected buffered event {name}"
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            match tokio::time::timeout(remaining, self.ws.next()).await {
+                Err(_) => return,
+                Ok(Some(Ok(Message::Text(t)))) => {
+                    let frame: Value = serde_json::from_str(t.as_str()).unwrap();
+                    if frame["type"] == "event" {
+                        assert_ne!(frame["event"], name, "unexpected event: {frame}");
+                        self.events.push(frame);
+                    }
+                }
+                Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) => return,
+                Ok(Some(Ok(_))) => continue,
+            }
+        }
+    }
+
+    async fn close(mut self) {
+        let _ = self.ws.close(None).await;
+    }
+}
+
+async fn connect_pair(addr: &str) -> (WsClient, WsClient) {
+    let (alice_token, _) = register(addr, "alice").await;
+    let (bob_token, _) = register(addr, "bob").await;
+    let mut alice = WsClient::connect(addr).await;
+    let auth1 = alice.auth(&alice_token).await;
+    let mut bob = WsClient::connect(addr).await;
+    let auth2 = bob.auth(&bob_token).await;
+    alice
+        .request_ok("contacts.add", json!({"user_id": auth2["user"]["id"]}))
+        .await;
+    bob.wait_event("contact.added").await;
+    let _ = (auth1, auth2);
+    (alice, bob)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_ok() {
+    let srv = start_server().await;
+    let (status, body) = get_json(&srv.addr, "/api/health", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["ok"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn register_login_logout_flow() {
+    let srv = start_server().await;
+
+    let (status, body) = post_json(
+        &srv.addr,
+        "/api/auth/register",
+        None,
+        &json!({"username": "alice", "password": "secret1"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let token = body["token"].as_str().unwrap().to_string();
+    assert_eq!(body["user"]["username"], "alice");
+    assert_eq!(body["user"]["display_name"], "alice");
+
+    let (status, body) = post_json(
+        &srv.addr,
+        "/api/auth/register",
+        None,
+        &json!({"username": "alice", "password": "secret1"}),
+    )
+    .await;
+    assert_eq!(status, 409);
+    assert_eq!(body["code"], "USER_EXISTS");
+
+    let (status, body) = post_json(
+        &srv.addr,
+        "/api/auth/register",
+        None,
+        &json!({"username": "ab", "password": "secret1"}),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(body["code"], "BAD_REQUEST");
+
+    let (status, body) = post_json(
+        &srv.addr,
+        "/api/auth/login",
+        None,
+        &json!({"username": "alice", "password": "wrong-password"}),
+    )
+    .await;
+    assert_eq!(status, 401);
+    assert_eq!(body["code"], "AUTH_INVALID");
+
+    let (status, body) = post_json(
+        &srv.addr,
+        "/api/auth/login",
+        None,
+        &json!({"username": "alice", "password": "secret1"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let token2 = body["token"].as_str().unwrap().to_string();
+    assert_ne!(token, token2);
+
+    let (status, _) = post_json(&srv.addr, "/api/auth/logout", Some(&token2), &json!({})).await;
+    assert_eq!(status, 200);
+    let (status, _) = post_json(&srv.addr, "/api/auth/logout", Some(&token2), &json!({})).await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_rate_limited_after_failures() {
+    let srv = start_server().await;
+    register(&srv.addr, "carol").await;
+    for _ in 0..5 {
+        let (status, _) = post_json(
+            &srv.addr,
+            "/api/auth/login",
+            None,
+            &json!({"username": "carol", "password": "nope-nope"}),
+        )
+        .await;
+        assert_eq!(status, 401);
+    }
+    let (status, body) = post_json(
+        &srv.addr,
+        "/api/auth/login",
+        None,
+        &json!({"username": "carol", "password": "secret1"}),
+    )
+    .await;
+    assert_eq!(status, 429, "expected rate limit, got {body}");
+    assert_eq!(body["code"], "RATE_LIMITED");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_requires_auth_first_and_rejects_bad_token() {
+    let srv = start_server().await;
+
+    let mut ws = WsClient::connect(&srv.addr).await;
+    ws.send_raw(&json!({"id": "x1", "type": "contacts.list", "data": {}}).to_string())
+        .await;
+    let frame = ws.recv_json().await;
+    assert_eq!(frame["type"], "reply");
+    assert_eq!(frame["ok"], false);
+    assert_eq!(frame["error"]["code"], "AUTH_REQUIRED");
+
+    let mut ws = WsClient::connect(&srv.addr).await;
+    ws.send_raw(&json!({"id": "x2", "type": "auth", "data": {"token": "bogus"}}).to_string())
+        .await;
+    let frame = ws.recv_json().await;
+    assert_eq!(frame["ok"], false);
+    assert_eq!(frame["error"]["code"], "AUTH_INVALID");
+
+    let mut ws = WsClient::connect(&srv.addr).await;
+    ws.send_raw("not json at all").await;
+    let frame = ws.recv_json().await;
+    assert_eq!(frame["ok"], false);
+    assert_eq!(frame["error"]["code"], "BAD_REQUEST");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contacts_presence_and_lists() {
+    let srv = start_server().await;
+    let (alice_token, alice_user) = register(&srv.addr, "alice").await;
+    let (bob_token, bob_user) = register(&srv.addr, "bob").await;
+
+    let mut alice = WsClient::connect(&srv.addr).await;
+    let auth = alice.auth(&alice_token).await;
+    assert_eq!(auth["user"]["id"], alice_user["id"]);
+    assert_eq!(auth["user"]["online"], true);
+    assert_eq!(auth["contacts"].as_array().unwrap().len(), 0);
+
+    let mut bob = WsClient::connect(&srv.addr).await;
+    bob.auth(&bob_token).await;
+
+    let added = alice
+        .request_ok("contacts.add", json!({"user_id": bob_user["id"]}))
+        .await;
+    assert_eq!(added["contact"]["username"], "bob");
+    assert_eq!(added["contact"]["online"], true);
+
+    let ev = bob.wait_event("contact.added").await;
+    assert_eq!(ev["data"]["user"]["username"], "alice");
+
+    let list = bob.request_ok("contacts.list", json!({})).await;
+    assert_eq!(list["contacts"].as_array().unwrap().len(), 1);
+    assert_eq!(list["contacts"][0]["username"], "alice");
+    assert_eq!(list["contacts"][0]["online"], true);
+
+    bob.close().await;
+    let ev = alice.wait_event("presence").await;
+    assert_eq!(ev["data"]["user_id"], bob_user["id"]);
+    assert_eq!(ev["data"]["online"], false);
+
+    let removed = alice
+        .request_ok("contacts.remove", json!({"user_id": bob_user["id"]}))
+        .await;
+    assert_eq!(removed["ok"], true);
+    let list = alice.request_ok("contacts.list", json!({})).await;
+    assert_eq!(list["contacts"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keys_publish_and_fetch_consumes_otks() {
+    let srv = start_server().await;
+    let (alice, mut bob) = connect_pair(&srv.addr).await;
+    let mut alice = alice;
+
+    let bob_user = post_json(
+        &srv.addr,
+        "/api/auth/login",
+        None,
+        &json!({"username": "bob", "password": "secret1"}),
+    )
+    .await
+    .1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let published = bob
+        .request_ok(
+            "keys.publish",
+            json!({"identity_key": "bob-ik", "signing_key": "bob-sk", "one_time_keys": ["k1", "k2"]}),
+        )
+        .await;
+    assert_eq!(published["otk_count"], 2);
+
+    let bundle1 = alice.request_ok("keys.fetch", json!({"user_id": bob_user})).await;
+    assert_eq!(bundle1["identity_key"], "bob-ik");
+    assert_eq!(bundle1["signing_key"], "bob-sk");
+    assert_eq!(bundle1["one_time_key"], "k1");
+
+    let bundle2 = alice.request_ok("keys.fetch", json!({"user_id": bob_user})).await;
+    assert_eq!(bundle2["one_time_key"], "k2");
+
+    let code = alice.request_err("keys.fetch", json!({"user_id": bob_user})).await;
+    assert_eq!(code, "OTK_EXHAUSTED");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keys_fetch_requires_contact_and_requires_keys() {
+    let srv = start_server().await;
+    let (alice_token, _) = register(&srv.addr, "alice").await;
+    let (_, carol_user) = register(&srv.addr, "carol").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+
+    let code = alice
+        .request_err("keys.fetch", json!({"user_id": carol_user["id"]}))
+        .await;
+    assert_eq!(code, "NOT_CONTACT");
+
+    alice
+        .request_ok("contacts.add", json!({"user_id": carol_user["id"]}))
+        .await;
+    let code = alice
+        .request_err("keys.fetch", json!({"user_id": carol_user["id"]}))
+        .await;
+    assert_eq!(code, "KEY_NOT_FOUND");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn message_send_events_idempotency_read_and_sync() {
+    let srv = start_server().await;
+    let (alice_token, alice_user) = register(&srv.addr, "alice").await;
+    let (bob_token, bob_user) = register(&srv.addr, "bob").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+    let mut bob = WsClient::connect(&srv.addr).await;
+    bob.auth(&bob_token).await;
+    alice
+        .request_ok("contacts.add", json!({"user_id": bob_user["id"]}))
+        .await;
+    bob.wait_event("contact.added").await;
+
+    let sent = alice
+        .request_ok(
+            "message.send",
+            json!({"client_msg_id": "c-1", "to": bob_user["id"], "envelope_kind": "prekey", "envelope": "ENV1"}),
+        )
+        .await;
+    let msg_id = sent["message_id"].as_i64().unwrap();
+    assert!(msg_id > 0);
+
+    let ev = bob.wait_event("message.new").await;
+    assert_eq!(ev["data"]["message_id"], msg_id);
+    assert_eq!(ev["data"]["from"], alice_user["id"]);
+    assert_eq!(ev["data"]["envelope_kind"], "prekey");
+    assert_eq!(ev["data"]["envelope"], "ENV1");
+
+    let dup = alice
+        .request_ok(
+            "message.send",
+            json!({"client_msg_id": "c-1", "to": bob_user["id"], "envelope_kind": "prekey", "envelope": "ENV1"}),
+        )
+        .await;
+    assert_eq!(dup["message_id"], msg_id);
+    bob.expect_no_event("message.new", 200).await;
+
+    let sync = bob.request_ok("sync", json!({"after_id": 0, "limit": 10})).await;
+    let messages = sync["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], msg_id);
+    assert_eq!(messages[0]["envelope"], "ENV1");
+    assert!(messages[0]["read_at"].is_null());
+    assert_eq!(sync["has_more"], false);
+
+    let conv = format!(
+        "{}:{}",
+        std::cmp::min(alice_user["id"].as_str().unwrap(), bob_user["id"].as_str().unwrap()),
+        std::cmp::max(alice_user["id"].as_str().unwrap(), bob_user["id"].as_str().unwrap())
+    );
+    let read = bob
+        .request_ok("message.read", json!({"conversation_id": conv, "up_to_id": msg_id}))
+        .await;
+    assert_eq!(read["updated"], 1);
+    let read_ev = alice.wait_event("message.read").await;
+    assert_eq!(read_ev["data"]["up_to_id"], msg_id);
+    assert_eq!(read_ev["data"]["by"], bob_user["id"]);
+
+    let sync2 = bob.request_ok("sync", json!({"after_id": 0, "limit": 10})).await;
+    assert!(sync2["messages"][0]["read_at"].is_i64());
+
+    let sync3 = bob.request_ok("sync", json!({"after_id": msg_id, "limit": 10})).await;
+    assert_eq!(sync3["messages"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn message_send_requires_contact_and_rejects_bad_payload() {
+    let srv = start_server().await;
+    let (alice_token, _) = register(&srv.addr, "alice").await;
+    let (_, bob_user) = register(&srv.addr, "bob").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+
+    let code = alice
+        .request_err(
+            "message.send",
+            json!({"client_msg_id": "c-1", "to": bob_user["id"], "envelope_kind": "olm", "envelope": "E"}),
+        )
+        .await;
+    assert_eq!(code, "NOT_CONTACT");
+
+    alice
+        .request_ok("contacts.add", json!({"user_id": bob_user["id"]}))
+        .await;
+
+    let code = alice
+        .request_err(
+            "message.send",
+            json!({"client_msg_id": "c-2", "to": bob_user["id"], "envelope_kind": "bogus", "envelope": "E"}),
+        )
+        .await;
+    assert_eq!(code, "BAD_REQUEST");
+
+    let huge = "A".repeat(MAX_ENVELOPE_BYTES + 1);
+    let code = alice
+        .request_err(
+            "message.send",
+            json!({"client_msg_id": "c-3", "to": bob_user["id"], "envelope_kind": "olm", "envelope": huge}),
+        )
+        .await;
+    assert_eq!(code, "PAYLOAD_TOO_LARGE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_and_blocking() {
+    let srv = start_server().await;
+    let (mut alice, mut bob) = connect_pair(&srv.addr).await;
+    let alice_id = post_json(
+        &srv.addr,
+        "/api/auth/login",
+        None,
+        &json!({"username": "alice", "password": "secret1"}),
+    )
+    .await
+    .1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let bob_id = post_json(
+        &srv.addr,
+        "/api/auth/login",
+        None,
+        &json!({"username": "bob", "password": "secret1"}),
+    )
+    .await
+    .1["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    alice
+        .request_ok("typing", json!({"to": bob_id, "active": true}))
+        .await;
+    let ev = bob.wait_event("typing").await;
+    assert_eq!(ev["data"]["from"], alice_id);
+    assert_eq!(ev["data"]["active"], true);
+
+    bob.request_ok("block.add", json!({"user_id": alice_id})).await;
+    let blocks = bob.request_ok("blocks.list", json!({})).await;
+    assert_eq!(blocks["user_ids"], json!([alice_id]));
+
+    let code = alice
+        .request_err(
+            "message.send",
+            json!({"client_msg_id": "c-1", "to": bob_id, "envelope_kind": "olm", "envelope": "E"}),
+        )
+        .await;
+    assert_eq!(code, "BLOCKED");
+
+    bob.request_ok("block.remove", json!({"user_id": alice_id})).await;
+    alice
+        .request_ok(
+            "message.send",
+            json!({"client_msg_id": "c-2", "to": bob_id, "envelope_kind": "olm", "envelope": "E"}),
+        )
+        .await;
+    bob.wait_event("message.new").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_update_and_users_search() {
+    let srv = start_server().await;
+    let (alice_token, _) = register(&srv.addr, "alice").await;
+    let (bob_token, _) = register(&srv.addr, "bob").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+    let mut bob = WsClient::connect(&srv.addr).await;
+    bob.auth(&bob_token).await;
+
+    let updated = alice
+        .request_ok("profile.update", json!({"display_name": "Alice Wonder", "signature": "hi"}))
+        .await;
+    assert_eq!(updated["display_name"], "Alice Wonder");
+    assert_eq!(updated["signature"], "hi");
+    assert_eq!(updated["online"], true);
+
+    let found = bob.request_ok("users.search", json!({"query": "wonder"})).await;
+    let users = found["users"].as_array().unwrap();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0]["username"], "alice");
+    assert_eq!(users[0]["online"], true);
+
+    let found = bob.request_ok("users.search", json!({"query": "bob"})).await;
+    assert_eq!(found["users"].as_array().unwrap().len(), 0);
+
+    let empty = bob.request_ok("users.search", json!({"query": "   "})).await;
+    assert_eq!(empty["users"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_upload_download_requires_auth() {
+    let srv = start_server().await;
+    let (token, _) = register(&srv.addr, "alice").await;
+    let payload = b"ciphertext-bytes-123".to_vec();
+
+    let (status, _) = post_bytes(&srv.addr, "/api/files", None, payload.clone()).await;
+    assert_eq!(status, 401);
+
+    let (status, body) = post_bytes(&srv.addr, "/api/files", Some(&token), payload.clone()).await;
+    assert_eq!(status, 200);
+    let id = body["id"].as_str().unwrap().to_string();
+    assert_eq!(body["size"], payload.len() as i64);
+
+    let (status, bytes) = get_bytes(&srv.addr, &format!("/api/files/{id}"), Some(&token)).await;
+    assert_eq!(status, 200);
+    assert_eq!(bytes, payload);
+
+    let (status, _) = get_bytes(&srv.addr, &format!("/api/files/{id}"), None).await;
+    assert_eq!(status, 401);
+
+    let (status, _) = get_bytes(&srv.addr, "/api/files/../../etc/passwd", Some(&token)).await;
+    assert!(status == 400 || status == 404 || status == 401);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_command_returns_bad_request() {
+    let srv = start_server().await;
+    let (token, _) = register(&srv.addr, "alice").await;
+    let mut ws = WsClient::connect(&srv.addr).await;
+    ws.auth(&token).await;
+    ws.send_raw(&json!({"id": "u1", "type": "nope.cmd", "data": {}}).to_string())
+        .await;
+    let frame = ws.recv_json().await;
+    assert_eq!(frame["type"], "reply");
+    assert_eq!(frame["id"], "u1");
+    assert_eq!(frame["ok"], false);
+    assert_eq!(frame["error"]["code"], "BAD_REQUEST");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnecting_replaces_old_connection() {
+    let srv = start_server().await;
+    let (alice_token, _) = register(&srv.addr, "alice").await;
+    let mut ws1 = WsClient::connect(&srv.addr).await;
+    ws1.auth(&alice_token).await;
+    let mut ws2 = WsClient::connect(&srv.addr).await;
+    ws2.auth(&alice_token).await;
+    ws1.close().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let list = ws2.request_ok("contacts.list", json!({})).await;
+    assert_eq!(list["contacts"].as_array().unwrap().len(), 0);
+}
