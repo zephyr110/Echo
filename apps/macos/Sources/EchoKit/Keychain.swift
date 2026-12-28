@@ -12,11 +12,26 @@ public struct KeychainStore: Sendable {
     public let service: String
     public let fallbackURL: URL
     public let useSecurityFramework: Bool
+    private let effectiveSecurity: Bool
 
     public init(service: String, fallbackURL: URL, useSecurityFramework: Bool = true) {
         self.service = service
         self.fallbackURL = fallbackURL
         self.useSecurityFramework = useSecurityFramework
+        self.effectiveSecurity = useSecurityFramework && !Self.isAdHocSigned()
+    }
+
+    /// ad-hoc 签名的构建每次重编签名都会变，旧 Keychain 条目的 ACL 对不上会弹授权框把启动卡死，所以直接走文件回退。
+    public static func isAdHocSigned() -> Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return false }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let dict = info as? [String: Any],
+              let flags = dict[kSecCodeInfoFlags as String] as? UInt32 else { return false }
+        return flags & 0x2 != 0 // CS_ADHOC
     }
 
     public func loadOrCreateMasterKey() throws -> Data {
@@ -27,17 +42,17 @@ public struct KeychainStore: Sendable {
     }
 
     public func loadMasterKey() throws -> Data? {
-        if useSecurityFramework, let data = readKeychain(account: "master_key") { return data }
+        if effectiveSecurity, let data = readKeychain(account: "master_key") { return data }
         return try? Data(contentsOf: fallbackURL)
     }
 
     public func storeMasterKey(_ key: Data) throws {
-        if useSecurityFramework, writeKeychain(account: "master_key", data: key) { return }
+        if effectiveSecurity, writeKeychain(account: "master_key", data: key) { return }
         try writeFile(key, to: fallbackURL)
     }
 
     public func loadToken() -> String? {
-        if useSecurityFramework, let data = readKeychain(account: "session_token") {
+        if effectiveSecurity, let data = readKeychain(account: "session_token") {
             return String(data: data, encoding: .utf8)
         }
         guard let data = try? Data(contentsOf: tokenURL) else { return nil }
@@ -46,12 +61,12 @@ public struct KeychainStore: Sendable {
 
     public func storeToken(_ token: String) throws {
         let data = Data(token.utf8)
-        if useSecurityFramework, writeKeychain(account: "session_token", data: data) { return }
+        if effectiveSecurity, writeKeychain(account: "session_token", data: data) { return }
         try writeFile(data, to: tokenURL)
     }
 
     public func deleteToken() {
-        if useSecurityFramework { deleteKeychain(account: "session_token") }
+        if effectiveSecurity { deleteKeychain(account: "session_token") }
         try? FileManager.default.removeItem(at: tokenURL)
     }
 

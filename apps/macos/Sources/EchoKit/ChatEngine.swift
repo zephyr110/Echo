@@ -60,6 +60,8 @@ public final class ChatEngine {
     public private(set) var identityWarnings: [String: String] = [:]
     public private(set) var lastError: String?
     public var activePeerID: String?
+    /// 入站新消息落库后回调（本地通知用）
+    @ObservationIgnored public var onIncomingMessage: ((StoredMessage) -> Void)?
 
     @ObservationIgnored private let config: Config
     @ObservationIgnored private let api: APIClient
@@ -179,6 +181,7 @@ public final class ChatEngine {
             lastError = error.localizedDescription
             if case WSClientError.server(let code, _) = error, code == "AUTH_INVALID" {
                 self.token = nil
+                self.me = nil
                 keychain.deleteToken()
                 phase = .loggedOut
                 throw error
@@ -315,6 +318,9 @@ public final class ChatEngine {
         )
         try db.insertMessage(message)
         refreshFromDB()
+        if let stored = try? db.message(clientMsgId: clientMsgId) {
+            onIncomingMessage?(stored)
+        }
         if activePeerID == peerId {
             await markRead(peerId: peerId)
         }

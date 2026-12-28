@@ -1,0 +1,333 @@
+import SwiftUI
+import Combine
+import EchoKit
+
+enum SidebarTab: String, CaseIterable, Identifiable {
+    case chats, contacts, files
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .chats: return "会话"
+        case .contacts: return "联系人"
+        case .files: return "文件"
+        }
+    }
+}
+
+struct SidebarView: View {
+    let engine: ChatEngine
+
+    @State private var tab: SidebarTab = .chats
+    @State private var searchText = ""
+    @State private var showNewChat = false
+    @State private var showProfile = false
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if tab == .chats {
+                searchField
+            }
+            Picker("分区", selection: $tab) {
+                ForEach(SidebarTab.allCases) { tab in
+                    Text(tab.title).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+
+            switch tab {
+            case .chats:
+                chatsList
+            case .contacts:
+                ContactsView(engine: engine) { peerId in openChat(peerId) }
+            case .files:
+                FilesView(engine: engine) { peerId in openChat(peerId) }
+            }
+        }
+        .safeAreaInset(edge: .bottom) { userFooter }
+        .navigationTitle("Echo")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showNewChat = true
+                } label: {
+                    Label("新建会话", systemImage: "square.and.pencil")
+                }
+                .help("新建会话（⌘N）")
+            }
+        }
+        .sheet(isPresented: $showNewChat) {
+            NewChatSheet(engine: engine) { peerId in
+                showNewChat = false
+                openChat(peerId)
+            }
+        }
+        .sheet(isPresented: $showProfile) {
+            ProfileView(engine: engine, mode: .selfProfile)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .echoNewChat)) { _ in
+            showNewChat = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .echoAddContact)) { _ in
+            tab = .contacts
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .echoFocusSearch)) { _ in
+            tab = .chats
+            searchFocused = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .echoSelectTab)) { note in
+            if let selected = note.object as? SidebarTab {
+                tab = selected
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            TextField("搜索", text: $searchText)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+    }
+
+    private var chatsList: some View {
+        List(selection: selection) {
+            ForEach(filteredConversations) { summary in
+                ConversationRow(
+                    summary: summary,
+                    peer: peer(for: summary.peerId),
+                    isTyping: engine.typingPeers.contains(summary.peerId)
+                )
+                .tag(summary.peerId)
+            }
+        }
+        .listStyle(.sidebar)
+        .overlay {
+            if filteredConversations.isEmpty {
+                if searchText.isEmpty {
+                    ContentUnavailableView {
+                        Label("暂无会话", systemImage: "bubble.left.and.bubble.right")
+                    } description: {
+                        Text("按 ⌘N 新建会话")
+                    }
+                } else {
+                    ContentUnavailableView.search(text: searchText)
+                }
+            }
+        }
+    }
+
+    private var selection: Binding<String?> {
+        Binding(
+            get: { engine.activePeerID },
+            set: { value in
+                if let value { engine.openConversation(peerId: value) }
+            }
+        )
+    }
+
+    private var filteredConversations: [ConversationSummary] {
+        let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !query.isEmpty else { return engine.conversations }
+        return engine.conversations.filter { summary in
+            let peer = peer(for: summary.peerId)
+            let name = peer?.displayName.lowercased() ?? ""
+            let username = peer?.username.lowercased() ?? ""
+            let preview = summary.lastMessage?.payload.preview.lowercased() ?? ""
+            return name.contains(query) || username.contains(query) || preview.contains(query)
+        }
+    }
+
+    private func peer(for id: String) -> UserPublic? {
+        engine.contacts.first { $0.id == id }
+    }
+
+    private func openChat(_ peerId: String) {
+        tab = .chats
+        engine.openConversation(peerId: peerId)
+    }
+
+    private var userFooter: some View {
+        Button {
+            showProfile = true
+        } label: {
+            HStack(spacing: 10) {
+                AvatarView(name: engine.me?.displayName ?? "", id: engine.me?.id ?? "", size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(engine.me?.displayName ?? "未登录")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                    Text(connectionLabel)
+                        .font(.caption2)
+                        .foregroundStyle(engine.phase == .reconnecting ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+        .help("账户与资料")
+        .accessibilityLabel("账户 \(engine.me?.displayName ?? "")，\(connectionLabel)")
+    }
+
+    private var connectionLabel: String {
+        switch engine.phase {
+        case .loggedOut: return "未登录"
+        case .connecting: return "正在连接…"
+        case .synced: return "在线 · 端到端加密"
+        case .reconnecting: return "重新连接中…"
+        }
+    }
+}
+
+private struct ConversationRow: View {
+    let summary: ConversationSummary
+    let peer: UserPublic?
+    let isTyping: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AvatarView(name: displayName, id: summary.peerId, online: peer?.online, size: 38)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(displayName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(timestamp)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(previewText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    trailingStatus
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var displayName: String {
+        peer?.displayName ?? String(summary.peerId.prefix(8))
+    }
+
+    private var timestamp: String {
+        let millis = summary.lastMessage?.createdAt ?? summary.lastActivityAt
+        return millis > 0 ? Theme.conversationTimestamp(millis) : ""
+    }
+
+    private var previewText: String {
+        if isTyping { return "正在输入…" }
+        guard let last = summary.lastMessage else { return "暂无消息" }
+        let prefix = last.direction == .outgoing ? "我：" : ""
+        return prefix + last.payload.preview
+    }
+
+    @ViewBuilder
+    private var trailingStatus: some View {
+        if summary.unreadCount > 0 {
+            UnreadBadge(count: summary.unreadCount)
+        } else if let last = summary.lastMessage, last.direction == .outgoing {
+            switch last.status {
+            case .pending:
+                Image(systemName: "clock")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            case .failed:
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+            default:
+                EmptyView()
+            }
+        }
+    }
+}
+
+struct NewChatSheet: View {
+    let engine: ChatEngine
+    var onSelect: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("新建会话")
+                    .font(.headline)
+                Spacer()
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+            Divider()
+            if engine.contacts.isEmpty {
+                ContentUnavailableView {
+                    Label("还没有联系人", systemImage: "person.2")
+                } description: {
+                    Text("先到「联系人」搜索用户名并添加。")
+                }
+                .frame(height: 280)
+            } else {
+                List(engine.contacts) { contact in
+                    Button {
+                        onSelect(contact.id)
+                    } label: {
+                        HStack(spacing: 10) {
+                            AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 32)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(contact.displayName)
+                                    .font(.system(size: 13))
+                                Text("@\(contact.username)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listStyle(.inset)
+                .frame(height: 300)
+            }
+        }
+        .frame(width: 340)
+    }
+}
