@@ -47,3 +47,13 @@ codesign --force --sign - "$APP/Contents/MacOS/echo-server"
 codesign --force --sign - "$APP"
 echo "built $APP"
 du -sh "$APP"
+
+# dmg 内含 .app 与 /Applications 软链，拖入即可安装
+STAGING="$(mktemp -d)"
+cp -R "$APP" "$STAGING/Echo.app"
+ln -s /Applications "$STAGING/Applications"
+rm -f dist/Echo.dmg
+hdiutil create -quiet -volname Echo -srcfolder "$STAGING" -ov -format UDZO dist/Echo.dmg
+rm -rf "$STAGING"
+echo "built dist/Echo.dmg"
+du -sh dist/Echo.dmg
