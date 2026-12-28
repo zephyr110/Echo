@@ -47,9 +47,3 @@ scripts/              XCFramework 与 Echo.app / Echo.dmg 打包
 - 单设备身份：不支持多设备同步、密钥备份与恢复；重装或换机后旧会话不可解。
 - 仅 1:1 会话；ad-hoc 签名，无 Developer ID 与公证。
 - 服务端单机 SQLite，不终止 TLS；远程部署需在 HTTPS/WSS 反向代理之后，并在代理层限流。
-
-## 文档
-
-- 设计规格：`docs/superpowers/specs/2026-12-28-echo-macos-desktop-im-design.md`
-- 实施计划：`docs/superpowers/plans/2026-12-28-echo-macos-implementation.md`
-- 安全清单：`docs/security-checklist.md` · 验收记录：`docs/superpowers/acceptance/2026-12-28-m6-acceptance.md`
