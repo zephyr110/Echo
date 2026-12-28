@@ -42,6 +42,11 @@ struct LoginView: View {
                 Text("服务器：\(AppModel.shared.serverURLString)")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+
+                Text("身份密钥仅保存在本机，暂不支持多设备与密钥备份；重装或换机后旧会话不可恢复。")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
             }
             .frame(maxWidth: 340)
             .padding(40)
