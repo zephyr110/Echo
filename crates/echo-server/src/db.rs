@@ -293,25 +293,34 @@ pub fn search_users(conn: &Connection, query: &str, exclude_id: &str, limit: i64
     Ok(out)
 }
 
+pub struct NewMessage<'a> {
+    pub client_msg_id: &'a str,
+    pub conversation_id: &'a str,
+    pub sender_id: &'a str,
+    pub receiver_id: &'a str,
+    pub envelope_kind: &'a str,
+    pub envelope: &'a str,
+    pub created_at: i64,
+}
+
 /// 幂等：同一 (sender_id, client_msg_id) 重复提交返回已有记录且 is_new=false。
-pub fn insert_message(
-    conn: &Connection,
-    client_msg_id: &str,
-    conversation_id: &str,
-    sender_id: &str,
-    receiver_id: &str,
-    envelope_kind: &str,
-    envelope: &str,
-    created_at: i64,
-) -> rusqlite::Result<(i64, i64, bool)> {
+pub fn insert_message(conn: &Connection, msg: &NewMessage<'_>) -> rusqlite::Result<(i64, i64, bool)> {
     let changed = conn.execute(
         "INSERT OR IGNORE INTO messages (client_msg_id, conversation_id, sender_id, receiver_id, envelope_kind, envelope, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![client_msg_id, conversation_id, sender_id, receiver_id, envelope_kind, envelope, created_at],
+        params![
+            msg.client_msg_id,
+            msg.conversation_id,
+            msg.sender_id,
+            msg.receiver_id,
+            msg.envelope_kind,
+            msg.envelope,
+            msg.created_at
+        ],
     )?;
     let (id, ts): (i64, i64) = conn.query_row(
         "SELECT id, created_at FROM messages WHERE sender_id = ?1 AND client_msg_id = ?2",
-        params![sender_id, client_msg_id],
+        params![msg.sender_id, msg.client_msg_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok((id, ts, changed > 0))

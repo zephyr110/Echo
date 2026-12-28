@@ -347,13 +347,15 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                 }
                 db::insert_message(
                     &conn,
-                    &d.client_msg_id,
-                    &conversation,
-                    uid,
-                    &d.to,
-                    &d.envelope_kind,
-                    &d.envelope,
-                    now,
+                    &db::NewMessage {
+                        client_msg_id: &d.client_msg_id,
+                        conversation_id: &conversation,
+                        sender_id: uid,
+                        receiver_id: &d.to,
+                        envelope_kind: &d.envelope_kind,
+                        envelope: &d.envelope,
+                        created_at: now,
+                    },
                 )
                 .map_err(internal_err)?
             };
