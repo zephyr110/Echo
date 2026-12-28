@@ -100,7 +100,10 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
 const USER_COLS: &str =
     "id, username, password_hash, display_name, avatar, signature, identity_key, signing_key";
 
-pub fn find_user_by_username(conn: &Connection, username: &str) -> rusqlite::Result<Option<UserRow>> {
+pub fn find_user_by_username(
+    conn: &Connection,
+    username: &str,
+) -> rusqlite::Result<Option<UserRow>> {
     conn.query_row(
         &format!("SELECT {USER_COLS} FROM users WHERE username = ?1"),
         params![username],
@@ -154,19 +157,33 @@ pub fn update_profile(
     signature: Option<&str>,
 ) -> rusqlite::Result<()> {
     if let Some(v) = display_name {
-        conn.execute("UPDATE users SET display_name = ?2 WHERE id = ?1", params![user_id, v])?;
+        conn.execute(
+            "UPDATE users SET display_name = ?2 WHERE id = ?1",
+            params![user_id, v],
+        )?;
     }
     if let Some(v) = avatar {
-        conn.execute("UPDATE users SET avatar = ?2 WHERE id = ?1", params![user_id, v])?;
+        conn.execute(
+            "UPDATE users SET avatar = ?2 WHERE id = ?1",
+            params![user_id, v],
+        )?;
     }
     if let Some(v) = signature {
-        conn.execute("UPDATE users SET signature = ?2 WHERE id = ?1", params![user_id, v])?;
+        conn.execute(
+            "UPDATE users SET signature = ?2 WHERE id = ?1",
+            params![user_id, v],
+        )?;
     }
     Ok(())
 }
 
-pub fn insert_one_time_keys(conn: &Connection, user_id: &str, keys: &[String]) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare("INSERT OR IGNORE INTO one_time_keys (user_id, key) VALUES (?1, ?2)")?;
+pub fn insert_one_time_keys(
+    conn: &Connection,
+    user_id: &str,
+    keys: &[String],
+) -> rusqlite::Result<()> {
+    let mut stmt =
+        conn.prepare("INSERT OR IGNORE INTO one_time_keys (user_id, key) VALUES (?1, ?2)")?;
     for key in keys {
         stmt.execute(params![user_id, key])?;
     }
@@ -276,7 +293,12 @@ pub fn is_blocked(conn: &Connection, a: &str, b: &str) -> rusqlite::Result<bool>
     Ok(n > 0)
 }
 
-pub fn search_users(conn: &Connection, query: &str, exclude_id: &str, limit: i64) -> rusqlite::Result<Vec<UserPublic>> {
+pub fn search_users(
+    conn: &Connection,
+    query: &str,
+    exclude_id: &str,
+    limit: i64,
+) -> rusqlite::Result<Vec<UserPublic>> {
     let escaped = query
         .replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -304,7 +326,10 @@ pub struct NewMessage<'a> {
 }
 
 /// 幂等：同一 (sender_id, client_msg_id) 重复提交返回已有记录且 is_new=false。
-pub fn insert_message(conn: &Connection, msg: &NewMessage<'_>) -> rusqlite::Result<(i64, i64, bool)> {
+pub fn insert_message(
+    conn: &Connection,
+    msg: &NewMessage<'_>,
+) -> rusqlite::Result<(i64, i64, bool)> {
     let changed = conn.execute(
         "INSERT OR IGNORE INTO messages (client_msg_id, conversation_id, sender_id, receiver_id, envelope_kind, envelope, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -365,7 +390,12 @@ pub fn mark_read(
     Ok(n as u32)
 }
 
-pub fn store_token(conn: &Connection, token_hash: &str, user_id: &str, expires_at: i64) -> rusqlite::Result<()> {
+pub fn store_token(
+    conn: &Connection,
+    token_hash: &str,
+    user_id: &str,
+    expires_at: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO tokens (token_hash, user_id, expires_at) VALUES (?1, ?2, ?3)",
         params![token_hash, user_id, expires_at],
@@ -373,7 +403,11 @@ pub fn store_token(conn: &Connection, token_hash: &str, user_id: &str, expires_a
     Ok(())
 }
 
-pub fn user_id_for_token(conn: &Connection, token_hash: &str, now: i64) -> rusqlite::Result<Option<String>> {
+pub fn user_id_for_token(
+    conn: &Connection,
+    token_hash: &str,
+    now: i64,
+) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT user_id FROM tokens WHERE token_hash = ?1 AND expires_at > ?2",
         params![token_hash, now],
@@ -383,11 +417,20 @@ pub fn user_id_for_token(conn: &Connection, token_hash: &str, now: i64) -> rusql
 }
 
 pub fn delete_token(conn: &Connection, token_hash: &str) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM tokens WHERE token_hash = ?1", params![token_hash])?;
+    conn.execute(
+        "DELETE FROM tokens WHERE token_hash = ?1",
+        params![token_hash],
+    )?;
     Ok(())
 }
 
-pub fn insert_file(conn: &Connection, id: &str, owner_id: &str, size: i64, created_at: i64) -> rusqlite::Result<()> {
+pub fn insert_file(
+    conn: &Connection,
+    id: &str,
+    owner_id: &str,
+    size: i64,
+    created_at: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO files (id, owner_id, size, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![id, owner_id, size, created_at],

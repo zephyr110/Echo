@@ -26,13 +26,21 @@ pub struct ApiErr {
 
 impl ApiErr {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into() }
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
     }
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "BAD_REQUEST", message)
     }
     pub fn unauthorized() -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, "AUTH_INVALID", "missing or invalid token")
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "AUTH_INVALID",
+            "missing or invalid token",
+        )
     }
 }
 
@@ -40,7 +48,10 @@ impl IntoResponse for ApiErr {
     fn into_response(self) -> Response {
         (
             self.status,
-            Json(ApiError { code: self.code.into(), message: self.message }),
+            Json(ApiError {
+                code: self.code.into(),
+                message: self.message,
+            }),
         )
             .into_response()
     }
@@ -100,21 +111,34 @@ pub async fn register(State(state): State<Arc<AppState>>, body: Bytes) -> Result
     let req: RegisterReq = parse_body(&body)?;
     let username = req.username.trim().to_string();
     if !is_valid_username(&username) {
-        return Err(ApiErr::bad_request("username must be 3-20 chars of letters, digits, _ or -"));
+        return Err(ApiErr::bad_request(
+            "username must be 3-20 chars of letters, digits, _ or -",
+        ));
     }
     if !is_valid_password(&req.password) {
         return Err(ApiErr::bad_request("password must be 6-72 bytes"));
     }
     let display_name = req.display_name.unwrap_or_default().trim().to_string();
-    let display_name = if display_name.is_empty() { username.clone() } else { display_name };
+    let display_name = if display_name.is_empty() {
+        username.clone()
+    } else {
+        display_name
+    };
     if display_name.chars().count() > 64 {
         return Err(ApiErr::bad_request("display_name too long"));
     }
 
     {
         let conn = state.db.lock().unwrap();
-        if db::find_user_by_username(&conn, &username).map_err(internal)?.is_some() {
-            return Err(ApiErr::new(StatusCode::CONFLICT, "USER_EXISTS", "username already taken"));
+        if db::find_user_by_username(&conn, &username)
+            .map_err(internal)?
+            .is_some()
+        {
+            return Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                "USER_EXISTS",
+                "username already taken",
+            ));
         }
     }
 
@@ -126,7 +150,8 @@ pub async fn register(State(state): State<Arc<AppState>>, body: Bytes) -> Result
 
     let user = {
         let conn = state.db.lock().unwrap();
-        db::insert_user(&conn, &id, &username, &password_hash, &display_name, now).map_err(internal)?;
+        db::insert_user(&conn, &id, &username, &password_hash, &display_name, now)
+            .map_err(internal)?;
         db::store_token(&conn, &auth::token_hash(&token), &id, expires_at).map_err(internal)?;
         db::find_user_by_id(&conn, &id)
             .map_err(internal)?
@@ -191,7 +216,10 @@ pub async fn login(State(state): State<Arc<AppState>>, body: Bytes) -> Result<Re
     Ok((StatusCode::OK, Json(AuthResp { token, user })).into_response())
 }
 
-pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Result<Response, ApiErr> {
+pub async fn logout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiErr> {
     let token = bearer_token(&headers).ok_or_else(ApiErr::unauthorized)?;
     let _ = bearer_user(&state, &headers)?;
     {
@@ -245,16 +273,16 @@ pub async fn download_file(
         db::find_file(&conn, &id).map_err(internal)?.is_some()
     };
     if !exists {
-        return Err(ApiErr::new(StatusCode::NOT_FOUND, "BAD_REQUEST", "file not found"));
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            "BAD_REQUEST",
+            "file not found",
+        ));
     }
     let path = state.files_dir().join(format!("{id}.bin"));
     let bytes = tokio::task::spawn_blocking(move || std::fs::read(&path))
         .await
         .map_err(internal)?
         .map_err(internal)?;
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        bytes,
-    )
-        .into_response())
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }

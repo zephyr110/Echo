@@ -128,7 +128,8 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, String> {
 
 pub fn is_valid_username(s: &str) -> bool {
     (3..=20).contains(&s.chars().count())
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 pub fn is_valid_password(s: &str) -> bool {

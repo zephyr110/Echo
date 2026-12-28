@@ -72,7 +72,8 @@ fn crypto(req: Value) -> Value {
     v
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct WsClient {
     ws: Ws,
@@ -85,7 +86,11 @@ impl WsClient {
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
             .await
             .unwrap();
-        let mut client = Self { ws, events: Vec::new(), next_id: 0 };
+        let mut client = Self {
+            ws,
+            events: Vec::new(),
+            next_id: 0,
+        };
         let reply = client.request("auth", json!({"token": token})).await;
         assert_eq!(reply["ok"], true, "ws auth failed: {reply}");
         client
@@ -114,7 +119,8 @@ impl WsClient {
     async fn request(&mut self, kind: &str, data: Value) -> Value {
         let id = self.next_id.to_string();
         self.next_id += 1;
-        self.send(json!({"id": id, "type": kind, "data": data})).await;
+        self.send(json!({"id": id, "type": kind, "data": data}))
+            .await;
         loop {
             let v = self.recv_json().await;
             if v["type"] == "reply" && v["id"] == id.as_str() {
@@ -127,11 +133,7 @@ impl WsClient {
     }
 
     async fn wait_event(&mut self, name: &str) -> Value {
-        if let Some(pos) = self
-            .events
-            .iter()
-            .position(|e| e["event"] == name)
-        {
+        if let Some(pos) = self.events.iter().position(|e| e["event"] == name) {
             return self.events.remove(pos);
         }
         loop {
@@ -180,7 +182,9 @@ async fn encrypted_conversation_keeps_server_blind() {
     let mut alice_ws = WsClient::connect_auth(&addr, &a_tok).await;
     let mut bob_ws = WsClient::connect_auth(&addr, &b_tok).await;
 
-    let r = alice_ws.request("contacts.add", json!({"user_id": b_id})).await;
+    let r = alice_ws
+        .request("contacts.add", json!({"user_id": b_id}))
+        .await;
     assert_eq!(r["ok"], true, "{r}");
     let ev = bob_ws.wait_event("contact.added").await;
     assert_eq!(ev["data"]["user"]["id"], a_id.as_str());
@@ -223,14 +227,19 @@ async fn encrypted_conversation_keeps_server_blind() {
         .await;
     assert_eq!(r["ok"], true, "{r}");
 
-    let bundle = alice_ws.request("keys.fetch", json!({"user_id": b_id})).await;
+    let bundle = alice_ws
+        .request("keys.fetch", json!({"user_id": b_id}))
+        .await;
     assert_eq!(bundle["ok"], true, "{bundle}");
     let bundle = bundle["data"].clone();
     assert_eq!(bundle["identity_key"], bob_acct["identity_key"]);
 
     let alice_bundle = bob_ws.request("keys.fetch", json!({"user_id": a_id})).await;
     assert_eq!(alice_bundle["ok"], true, "{alice_bundle}");
-    let alice_identity = alice_bundle["data"]["identity_key"].as_str().unwrap().to_string();
+    let alice_identity = alice_bundle["data"]["identity_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let payload_text = "E2E-SECRET-MARKER-9f3a 绝密消息";
     let payload = json!({"kind": "text", "text": payload_text}).to_string();
@@ -312,7 +321,10 @@ async fn encrypted_conversation_keeps_server_blind() {
     let msgs = sync["data"]["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0]["from"], b_id.as_str());
-    assert!(msgs[0]["envelope"].as_str().unwrap().starts_with("{\"type\":"));
+    assert!(msgs[0]["envelope"]
+        .as_str()
+        .unwrap()
+        .starts_with("{\"type\":"));
     let sync = bob_ws.request("sync", json!({})).await;
     let msgs = sync["data"]["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 1);

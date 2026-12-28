@@ -140,8 +140,8 @@ fn op_create_inbound(req: &Value) -> Result<Value, String> {
     let result = account
         .create_inbound_session(SessionConfig::version_1(), identity, &prekey)
         .map_err(|e| format!("create inbound session: {e}"))?;
-    let plaintext = String::from_utf8(result.plaintext)
-        .map_err(|e| format!("plaintext is not utf-8: {e}"))?;
+    let plaintext =
+        String::from_utf8(result.plaintext).map_err(|e| format!("plaintext is not utf-8: {e}"))?;
     Ok(json!({
         "plaintext": plaintext,
         "pickle": account_pickle_value(&account)?,
@@ -168,8 +168,8 @@ fn op_decrypt(req: &Value) -> Result<Value, String> {
     let plaintext = session
         .decrypt(&msg)
         .map_err(|e| format!("decrypt failed: {e}"))?;
-    let plaintext = String::from_utf8(plaintext)
-        .map_err(|e| format!("plaintext is not utf-8: {e}"))?;
+    let plaintext =
+        String::from_utf8(plaintext).map_err(|e| format!("plaintext is not utf-8: {e}"))?;
     Ok(json!({
         "plaintext": plaintext,
         "session_pickle": session_pickle_value(&session)?,
