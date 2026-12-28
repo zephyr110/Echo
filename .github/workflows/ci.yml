@@ -25,7 +25,8 @@ on:
 
 jobs:
   rust:
-    runs-on: macos-15
+    # Rust 代码跨平台；macOS arm64 runner 容量紧张常排队 15 分钟被取消，放 Linux 更稳
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
