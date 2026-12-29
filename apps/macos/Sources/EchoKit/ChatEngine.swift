@@ -75,6 +75,8 @@ public final class ChatEngine {
     /// peerId → 提示文案（TOFU 身份码变更等）
     public private(set) var identityWarnings: [String: String] = [:]
     public private(set) var blockedUserIds: Set<String> = []
+    /// peerId → 草稿文本（侧栏会话行显示「草稿：」）
+    public private(set) var drafts: [String: String] = [:]
     public private(set) var lastError: String?
     public var activePeerID: String?
     /// 入站新消息落库后回调（本地通知用）
@@ -190,6 +192,7 @@ public final class ChatEngine {
         typingPeers = []
         identityWarnings = [:]
         blockedUserIds = []
+        drafts = [:]
         clearAttachmentCache()
         activePeerID = nil
         lastError = nil
@@ -240,6 +243,7 @@ public final class ChatEngine {
                 typingPeers = []
                 identityWarnings = [:]
                 blockedUserIds = []
+                drafts = [:]
                 messagesByPeer = [:]
                 conversations = []
             }
@@ -257,6 +261,8 @@ public final class ChatEngine {
                 try await replenishOneTimeKeys()
                 try ensureCurrent(generation)
             }
+            try await flushPendingOutgoing()
+            try ensureCurrent(generation)
             reconnectAttempt = 0
             lastError = nil
             phase = .synced
@@ -521,6 +527,11 @@ public final class ChatEngine {
             let sent = try decode(SendReply.self, from: reply)
             try db.updateMessage(clientMsgId: clientMsgId, status: .sent, serverId: sent.messageId, createdAt: sent.createdAt)
         } catch {
+            if Self.isConnectivityError(error) {
+                // 断线不判失败：留在 pending，重连后由 flushPendingOutgoing 按序补发
+                refreshFromDB()
+                return try db.message(clientMsgId: clientMsgId) ?? pending
+            }
             try? db.updateMessage(clientMsgId: clientMsgId, status: .failed, serverId: nil, createdAt: nil)
             refreshFromDB()
             lastError = error.localizedDescription
@@ -536,16 +547,16 @@ public final class ChatEngine {
             throw EngineError.messageNotFound
         }
         guard message.status != .sent else { return }
-        let encrypted: (envelope: String, kind: String)
-        if let envelope = message.envelope, let kind = message.envelopeKind {
-            encrypted = (envelope, kind)
-        } else {
-            encrypted = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
-            try db.setOutgoingEnvelope(clientMsgId: clientMsgId, envelope: encrypted.envelope, envelopeKind: encrypted.kind)
-        }
         try db.updateMessage(clientMsgId: clientMsgId, status: .pending, serverId: nil, createdAt: nil)
         refreshFromDB()
         do {
+            let encrypted: (envelope: String, kind: String)
+            if let envelope = message.envelope, let kind = message.envelopeKind {
+                encrypted = (envelope, kind)
+            } else {
+                encrypted = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
+                try db.setOutgoingEnvelope(clientMsgId: clientMsgId, envelope: encrypted.envelope, envelopeKind: encrypted.kind)
+            }
             let reply = try await client.request("message.send", [
                 "client_msg_id": .string(clientMsgId),
                 "to": .string(message.peerId),
@@ -555,12 +566,66 @@ public final class ChatEngine {
             let sent = try decode(SendReply.self, from: reply)
             try db.updateMessage(clientMsgId: clientMsgId, status: .sent, serverId: sent.messageId, createdAt: sent.createdAt)
         } catch {
+            if Self.isConnectivityError(error) {
+                // 断线重试同样转为排队，重连后按序补发
+                refreshFromDB()
+                return
+            }
             try? db.updateMessage(clientMsgId: clientMsgId, status: .failed, serverId: nil, createdAt: nil)
             refreshFromDB()
             lastError = error.localizedDescription
             throw error
         }
         refreshFromDB()
+    }
+
+    /// 断线类错误（未连接、连接已断开、URLSession 网络错误）；服务端拒绝不在此列
+    static func isConnectivityError(_ error: Error) -> Bool {
+        if error is URLError { return true }
+        if let engineError = error as? EngineError { return engineError == .notConnected }
+        if let wsError = error as? WSClientError {
+            switch wsError {
+            case .notConnected, .closed: return true
+            case .badFrame, .server: return false
+            }
+        }
+        return false
+    }
+
+    /// 重连成功后按写入顺序补发 pending 出站消息；再次断线抛出由 connectAndSync 调度重连
+    private func flushPendingOutgoing() async throws {
+        let pending = (try? db.pendingOutgoingMessages()) ?? []
+        guard !pending.isEmpty else { return }
+        let client = try requireWS()
+        var changed = false
+        defer {
+            if changed { refreshFromDB() }
+        }
+        for message in pending {
+            let envelope: (envelope: String, kind: String)
+            if let stored = message.envelope, let kind = message.envelopeKind {
+                envelope = (stored, kind)
+            } else {
+                envelope = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
+                try db.setOutgoingEnvelope(clientMsgId: message.clientMsgId, envelope: envelope.envelope, envelopeKind: envelope.kind)
+            }
+            do {
+                let reply = try await client.request("message.send", [
+                    "client_msg_id": .string(message.clientMsgId),
+                    "to": .string(message.peerId),
+                    "envelope_kind": .string(envelope.kind),
+                    "envelope": .string(envelope.envelope),
+                ])
+                let sent = try decode(SendReply.self, from: reply)
+                try db.updateMessage(clientMsgId: message.clientMsgId, status: .sent, serverId: sent.messageId, createdAt: sent.createdAt)
+                changed = true
+            } catch {
+                if Self.isConnectivityError(error) { throw error }
+                // 服务端拒绝（如 BLOCKED）：标失败留给用户手动重试，不影响后续消息
+                try? db.updateMessage(clientMsgId: message.clientMsgId, status: .failed, serverId: nil, createdAt: nil)
+                changed = true
+            }
+        }
     }
 
     // MARK: - 已读 / 当前会话 / 输入中
@@ -720,6 +785,11 @@ public final class ChatEngine {
 
     public func saveDraft(_ text: String, for peerId: String) {
         try? db.setDraft(peerId: peerId, text: text.isEmpty ? nil : text)
+        if text.isEmpty {
+            drafts.removeValue(forKey: peerId)
+        } else {
+            drafts[peerId] = text
+        }
     }
 
     public func searchMessages(_ query: String) -> [StoredMessage] {
@@ -828,6 +898,7 @@ public final class ChatEngine {
     private func refreshFromDB() {
         contacts = (try? db.contacts()) ?? []
         conversations = (try? db.conversationSummaries()) ?? []
+        drafts = (try? db.allDrafts()) ?? [:]
         var peers = Set(conversations.map(\.peerId))
         peers.formUnion(messagesByPeer.keys)
         if let activePeerID { peers.insert(activePeerID) }

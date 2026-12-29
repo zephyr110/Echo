@@ -44,22 +44,24 @@ func readAllBytes(in dir: URL) -> Data {
 class ServerTestCase: XCTestCase {
     struct TestServer {
         let url: URL
+        let port: Int
         let dataDir: URL
         let process: Process
     }
 
-    func startServer() async throws -> TestServer {
+    /// 传入已有 port/dataDir 可在同一实例上重启服务端（断线恢复类测试用）
+    func startServer(port: Int? = nil, dataDir: URL? = nil) async throws -> TestServer {
         let binary = repoRootURL().appendingPathComponent("target/debug/echo-server")
         guard FileManager.default.isExecutableFile(atPath: binary.path) else {
             throw XCTSkip("echo-server 未构建（先运行 cargo build -p echo-server）: \(binary.path)")
         }
-        let port = try freeTCPPort()
-        let dataDir = try makeTempDir("server")
+        let chosenPort = try port ?? freeTCPPort()
+        let chosenDataDir = try dataDir ?? makeTempDir("server")
         let process = Process()
         process.executableURL = binary
         var env = ProcessInfo.processInfo.environment
-        env["ECHO_BIND"] = "127.0.0.1:\(port)"
-        env["ECHO_DATA_DIR"] = dataDir.path
+        env["ECHO_BIND"] = "127.0.0.1:\(chosenPort)"
+        env["ECHO_DATA_DIR"] = chosenDataDir.path
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -68,7 +70,7 @@ class ServerTestCase: XCTestCase {
             if process.isRunning { process.terminate() }
             process.waitUntilExit()
         }
-        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(chosenPort)"))
         let api = APIClient(baseURL: url)
         var healthy = false
         for _ in 0..<60 {
@@ -82,7 +84,7 @@ class ServerTestCase: XCTestCase {
             XCTFail("echo-server 未就绪")
             throw POSIXError(.ETIMEDOUT)
         }
-        return TestServer(url: url, dataDir: dataDir, process: process)
+        return TestServer(url: url, port: chosenPort, dataDir: chosenDataDir, process: process)
     }
 
     @MainActor
