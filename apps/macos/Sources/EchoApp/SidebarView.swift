@@ -26,6 +26,7 @@ struct SidebarView: View {
     @State private var showNewChat = false
     @State private var showProfile = false
     @State private var showLogoutConfirm = false
+    @State private var footerHovering = false
     @State private var focusSearchOnAppear = false
     @FocusState private var searchFocused: Bool
 
@@ -231,61 +232,58 @@ struct SidebarView: View {
         engine.openConversation(peerId: peerId)
     }
 
+    /// 账户页脚：整行是唯一的账户菜单入口（资料/设置/退出登录），不再并排一个圆形 ⋯ 按钮
     private var userFooter: some View {
-        HStack(spacing: 10) {
-            Button {
-                showProfile = true
-            } label: {
-                HStack(spacing: 10) {
-                    AvatarView(
-                        name: engine.me?.displayName ?? "",
-                        id: engine.me?.id ?? "",
-                        online: engine.phase == .synced,
-                        size: 32
-                    )
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(engine.me?.displayName ?? "未登录")
-                            .font(Theme.bodyMedium)
-                            .lineLimit(1)
-                        Text(connectionLabel)
-                            .font(Theme.caption)
-                            .foregroundStyle(engine.phase == .reconnecting ? Color.orange : Color.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                }
-                .contentShape(Rectangle())
+        Menu {
+            Button("编辑资料…") { showProfile = true }
+            Button("设置…") {
+                NSApp.activate(ignoringOtherApps: true)
+                openSettings()
             }
-            .buttonStyle(.plain)
-            .help("账户与资料")
-            .accessibilityLabel("账户 \(engine.me?.displayName ?? "")，\(connectionLabel)")
-
-            Menu {
-                Button("编辑资料…") { showProfile = true }
-                Button("设置…") {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openSettings()
+            Divider()
+            Button("退出登录…", role: .destructive) { showLogoutConfirm = true }
+        } label: {
+            HStack(spacing: 8) {
+                AvatarView(
+                    name: engine.me?.displayName ?? "",
+                    id: engine.me?.id ?? "",
+                    online: engine.phase == .synced,
+                    size: 28
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(engine.me?.displayName ?? "未登录")
+                        .font(Theme.bodyMedium)
+                        .lineLimit(1)
+                    Text(connectionLabel)
+                        .font(Theme.caption)
+                        .foregroundStyle(engine.phase == .reconnecting ? Color.orange : Color.secondary)
+                        .lineLimit(1)
                 }
-                Divider()
-                Button("退出登录…", role: .destructive) { showLogoutConfirm = true }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 15))
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .opacity(footerHovering ? 1 : 0.55)
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("更多")
-            .accessibilityLabel("更多操作")
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
+            .background(
+                footerHovering ? Theme.fillHover : Color.clear,
+                in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+            )
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { footerHovering = $0 }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
         .background(.regularMaterial)
         .overlay(alignment: .top) { Divider() }
+        .help("账户菜单")
+        .accessibilityLabel("账户 \(engine.me?.displayName ?? "")，\(connectionLabel)")
         .confirmationDialog("退出当前账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
                 Task { await AppModel.shared.logout() }
