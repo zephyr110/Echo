@@ -51,12 +51,12 @@ struct ChatView: View {
         .background(Color(nsColor: .controlBackgroundColor))
         .overlay {
             if isDropTargeted {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
                     .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6]))
                     .padding(8)
                     .overlay {
                         Label("松开以发送文件", systemImage: "paperclip")
-                            .font(.callout.weight(.medium))
+                            .font(Theme.secondaryMedium)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(.regularMaterial, in: Capsule())
@@ -91,15 +91,11 @@ struct ChatView: View {
                 } label: {
                     VStack(spacing: 1) {
                         Text(peer?.displayName ?? "会话")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(Theme.bodyEmphasis)
                             .foregroundStyle(.primary)
-                        HStack(spacing: 3) {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 8))
-                            Text(subtitle)
-                                .font(.system(size: 11))
-                        }
-                        .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
+                        Text(subtitle)
+                            .font(Theme.caption)
+                            .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
                     }
                 }
                 .buttonStyle(.plain)
@@ -119,7 +115,7 @@ struct ChatView: View {
 
     private var subtitle: String {
         if isTyping { return "正在输入…" }
-        return peer?.online == true ? "在线 · 端到端加密" : "端到端加密"
+        return peer?.online == true ? "在线" : "离线"
     }
 }
 
@@ -138,9 +134,9 @@ private struct IdentityWarningBanner: View {
             Button("知道了", action: onDismiss)
                 .controlSize(.small)
         }
-        .font(.callout)
+        .font(Theme.secondary)
         .foregroundStyle(.red)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color.red.opacity(0.1))
         .overlay(alignment: .bottom) { Divider() }
@@ -160,9 +156,9 @@ private struct AttachmentErrorBanner: View {
             Button("好", action: onDismiss)
                 .controlSize(.small)
         }
-        .font(.callout)
+        .font(Theme.secondary)
         .foregroundStyle(.red)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color.red.opacity(0.1))
         .overlay(alignment: .bottom) { Divider() }
@@ -177,7 +173,7 @@ private struct BlockedBar: View {
             Image(systemName: "hand.raised.fill")
                 .foregroundStyle(.secondary)
             Text("已屏蔽该联系人，解除屏蔽后可继续发送消息")
-                .font(.callout)
+                .font(Theme.secondary)
                 .foregroundStyle(.secondary)
             Spacer()
             Button("解除屏蔽", action: onUnblock)
@@ -185,7 +181,7 @@ private struct BlockedBar: View {
                 .controlSize(.small)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .background(.bar)
     }
 }
@@ -200,9 +196,15 @@ struct MessageListView: View {
     @State private var isNearBottom = true
     @State private var newBelowCount = 0
     @State private var trackedPeerId = ""
+    @State private var autoScrolling = false
 
     /// 距底 120pt 内视为「贴底」：贴底时新消息自动滚入视野，否则只累计「N 条新消息」浮钮
     private static let nearBottomThreshold: CGFloat = 120
+
+    private struct LayoutSnapshot: Equatable {
+        var contentHeight: CGFloat
+        var bottomGap: CGFloat
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -223,6 +225,8 @@ struct MessageListView: View {
                                     isLastInGroup: isLast,
                                     onRetry: { retry(message) }
                                 )
+                                // 组间距 8pt，组内沿用 LazyVStack 的 2pt
+                                .padding(.top, isFirst ? 8 : 0)
                             }
                         }
                     }
@@ -242,6 +246,19 @@ struct MessageListView: View {
             } action: { _, nearBottom in
                 isNearBottom = nearBottom
                 if nearBottom { newBelowCount = 0 }
+            }
+            .onScrollGeometryChange(for: LayoutSnapshot.self) { geometry in
+                LayoutSnapshot(
+                    contentHeight: geometry.contentSize.height,
+                    bottomGap: geometry.contentSize.height - geometry.visibleRect.maxY
+                )
+            } action: { old, new in
+                // 图片等异步内容撑高列表时重新贴底，避免最新消息被挤出视口
+                guard new.contentHeight > old.contentHeight,
+                      old.bottomGap <= Self.nearBottomThreshold,
+                      !autoScrolling else { return }
+                newBelowCount = 0
+                scrollToBottom(proxy, animated: false)
             }
             .onAppear {
                 trackedPeerId = peerId
@@ -297,9 +314,9 @@ struct MessageListView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(Theme.microSemibold)
                     Text("\(newBelowCount) 条新消息")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(Theme.secondaryMedium)
                 }
                 .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 12)
@@ -322,11 +339,11 @@ struct MessageListView: View {
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(.tertiary)
             Text("开始对话")
-                .font(.headline)
+                .font(Theme.heading)
                 .foregroundStyle(.secondary)
-            Text("消息在发送前于本机端到端加密。")
-                .font(.callout)
-                .foregroundStyle(.tertiary)
+            Text("发送第一条消息，开始聊天。")
+                .font(Theme.secondary)
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 120)
@@ -338,6 +355,13 @@ struct MessageListView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        if animated {
+            autoScrolling = true
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                autoScrolling = false
+            }
+        }
         DispatchQueue.main.async {
             if animated {
                 withAnimation(.easeOut(duration: 0.2)) {
@@ -356,13 +380,15 @@ struct MessageListView: View {
         var previousDay: Int64?
         for (index, message) in messages.enumerated() {
             let day = Int64(calendar.startOfDay(for: Theme.date(message.createdAt)).timeIntervalSince1970 * 1000)
-            if day != previousDay {
+            let startsDay = day != previousDay
+            if startsDay {
                 result.append(.day(day))
                 previousDay = day
             }
             let previous = index > 0 ? messages[index - 1] : nil
             let next = index + 1 < messages.count ? messages[index + 1] : nil
-            let isFirst = previous == nil || previous!.direction != message.direction || message.createdAt - previous!.createdAt > groupGap
+            // 跨天也断组，首条消息才不会贴在前一天的气泡上
+            let isFirst = startsDay || previous == nil || previous!.direction != message.direction || message.createdAt - previous!.createdAt > groupGap
             let isLast = next == nil || next!.direction != message.direction || next!.createdAt - message.createdAt > groupGap
             result.append(.message(message, isFirst: isFirst, isLast: isLast))
         }
@@ -387,10 +413,11 @@ private struct DayHeader: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.tertiary)
+            .font(Theme.captionMedium)
+            .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
     }
 }
 
@@ -398,7 +425,7 @@ private struct TypingBubble: View {
     var body: some View {
         HStack {
             Text("正在输入…")
-                .font(.system(size: 13.5))
+                .font(Theme.body)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -426,7 +453,7 @@ struct MessageBubble: View {
                     .foregroundStyle(isOutgoing ? Color.white : Color.primary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(bubbleFill, in: BubbleShape(direction: message.direction))
+                    .background(bubbleFill, in: BubbleShape(direction: message.direction, isLast: isLastInGroup))
                     .contextMenu { bubbleMenu }
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(isOutgoing ? "我" : "对方")：\(message.payload.text ?? message.payload.preview)")
@@ -434,6 +461,8 @@ struct MessageBubble: View {
                     metaRow
                 }
             }
+            // 宽窗口下长消息在 560pt 处折行，短消息仍贴合文字宽度
+            .frame(maxWidth: 560, alignment: isOutgoing ? .trailing : .leading)
             if !isOutgoing { Spacer(minLength: 80) }
         }
     }
@@ -459,7 +488,7 @@ struct MessageBubble: View {
     private var content: some View {
         if let text = message.payload.text {
             Text(text)
-                .font(.system(size: 13.5))
+                .font(Theme.body)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let file = message.payload.file {
@@ -470,15 +499,14 @@ struct MessageBubble: View {
             }
         } else {
             Text(message.payload.preview)
-                .font(.system(size: 13.5))
+                .font(Theme.body)
                 .italic()
-                .opacity(0.85)
         }
     }
 
     private var bubbleFill: AnyShapeStyle {
         isOutgoing
-            ? AnyShapeStyle(Color.accentColor)
+            ? AnyShapeStyle(Theme.outgoingBubble)
             : AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -491,7 +519,7 @@ struct MessageBubble: View {
         HStack(spacing: 5) {
             if isOutgoing { statusRow }
             Text(Theme.time(message.createdAt))
-                .font(.system(size: 11))
+                .font(Theme.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .help(Theme.date(message.createdAt).formatted(date: .abbreviated, time: .standard))
@@ -505,26 +533,26 @@ struct MessageBubble: View {
             HStack(spacing: 4) {
                 if isOffline {
                     Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(Theme.microSemibold)
                 } else {
                     ProgressView().controlSize(.mini)
                 }
                 Text(isOffline ? "等待连接后发送…" : "发送中…")
-                    .font(.system(size: 11))
+                    .font(Theme.caption)
             }
             .foregroundStyle(isOffline ? Color.orange : Color.secondary)
             .help(isOffline ? "网络恢复后自动重发" : "正在发送")
         case .failed:
             Button(action: onRetry) {
                 Label("发送失败，点按重试", systemImage: "exclamationmark.circle.fill")
-                    .font(.system(size: 11))
+                    .font(Theme.caption)
                     .foregroundStyle(.red)
             }
             .buttonStyle(.plain)
             .help("重新发送")
         case .sent:
             Text(message.readAt != nil ? "已读" : "已送达")
-                .font(.system(size: 11))
+                .font(Theme.caption)
                 .foregroundStyle(.secondary)
         case .received:
             EmptyView()

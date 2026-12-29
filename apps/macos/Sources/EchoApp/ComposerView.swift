@@ -2,15 +2,24 @@ import SwiftUI
 import AppKit
 import EchoKit
 
+/// 输入区几何：默认两行可见、最多约九行；工具条按钮与发送按钮同为 28pt 高，保证同排对齐
+private enum ComposerMetrics {
+    static let minEditorHeight: CGFloat = 46
+    static let maxEditorHeight: CGFloat = 160
+    static let toolbarHeight: CGFloat = 28
+}
+
 struct ComposerView: View {
     let engine: ChatEngine
     let peerId: String
 
     @State private var text = ""
-    @State private var editorHeight: CGFloat = 34
+    @State private var editorHeight: CGFloat = ComposerMetrics.minEditorHeight
+    @State private var editorFocused = false
     @State private var sending = false
     @State private var errorText: String?
     @State private var showEmojiPicker = false
+    @State private var sendHovering = false
     @State private var typingTask: Task<Void, Never>?
     @State private var draftTask: Task<Void, Never>?
     /// 正在回填草稿时吞掉一次 onChange(of: text)，不触发输入中提示与再次保存
@@ -25,77 +34,11 @@ struct ComposerView: View {
             if let errorText {
                 errorBar(errorText)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                Button(action: pickAttachments) {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("发送图片或文件")
-                .accessibilityLabel("添加附件")
-
-                Button {
-                    showEmojiPicker.toggle()
-                } label: {
-                    Image(systemName: "face.smiling")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("表情")
-                .accessibilityLabel("插入表情")
-                .popover(isPresented: $showEmojiPicker, arrowEdge: .bottom) {
-                    EmojiPickerView(
-                        onPick: { emoji in
-                            showEmojiPicker = false
-                            insertEmoji(emoji)
-                        },
-                        onMore: {
-                            showEmojiPicker = false
-                            openSystemEmojiPalette()
-                        }
-                    )
-                }
-
-                ZStack(alignment: .topLeading) {
-                    GrowingTextView(text: $text, height: $editorHeight, onSend: send)
-                        .frame(height: editorHeight)
-                    if text.isEmpty {
-                        Text("发送消息…")
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(.tertiary)
-                            .padding(.leading, 9)
-                            .padding(.top, 6)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .padding(.vertical, 2)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(.separator.opacity(0.6), lineWidth: 1)
-                )
-
-                Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .help("发送（Return）")
-                .accessibilityLabel("发送")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.bar)
+            inputCard
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
         }
+        .background(.bar)
         .onAppear { restoreDraft(for: peerId) }
         .onChange(of: text) { _, value in
             if pendingRestore == value {
@@ -121,6 +64,89 @@ struct ComposerView: View {
         }
     }
 
+    /// 飞书式输入卡片：上方多行输入区，下方工具条（附件/表情靠左、发送靠右）同排对齐
+    private var inputCard: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ZStack(alignment: .topLeading) {
+                GrowingTextView(
+                    text: $text,
+                    height: $editorHeight,
+                    onSend: send,
+                    onFocusChange: { editorFocused = $0 }
+                )
+                .frame(height: editorHeight)
+                if text.isEmpty {
+                    Text("发送消息…")
+                        .font(Theme.body)
+                        .foregroundStyle(.tertiary)
+                        // 对齐 NSTextView 文字起点：外层 8 + textContainerInset 4 + lineFragmentPadding 5
+                        .padding(.leading, 9)
+                        .padding(.top, 6)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+
+            HStack(spacing: 2) {
+                IconButton(systemName: "paperclip", title: "添加附件", action: pickAttachments)
+
+                IconButton(systemName: "face.smiling", title: "插入表情") {
+                    showEmojiPicker.toggle()
+                }
+                .popover(isPresented: $showEmojiPicker, arrowEdge: .bottom) {
+                    EmojiPickerView(
+                        onPick: { emoji in
+                            showEmojiPicker = false
+                            insertEmoji(emoji)
+                        },
+                        onMore: {
+                            showEmojiPicker = false
+                            openSystemEmojiPalette()
+                        }
+                    )
+                }
+
+                Spacer(minLength: 8)
+
+                sendButton
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
+        }
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous)
+                .strokeBorder(
+                    editorFocused ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.6),
+                    lineWidth: editorFocused ? 1.5 : 1
+                )
+        )
+        .animation(.easeOut(duration: 0.12), value: editorFocused)
+    }
+
+    /// 文字发送按钮：与工具条按钮同为 28pt 高，空内容时禁用置灰
+    private var sendButton: some View {
+        Button(action: send) {
+            Text("发送")
+                .font(Theme.bodyMedium)
+                .foregroundStyle(canSend ? Color.white : Color.secondary)
+                .padding(.horizontal, 14)
+                .frame(height: ComposerMetrics.toolbarHeight)
+                .background(
+                    canSend ? Color.accentColor : Color.secondary.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                )
+                .opacity(canSend && sendHovering ? 0.88 : 1)
+                .animation(.easeOut(duration: 0.12), value: canSend)
+        }
+        .buttonStyle(.plain)
+        .onHover { sendHovering = $0 }
+        .disabled(!canSend)
+        .help("发送（Return）")
+        .accessibilityLabel("发送")
+    }
+
     private func errorBar(_ message: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -131,12 +157,12 @@ struct ComposerView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
         }
-        .font(.caption)
+        .font(Theme.caption)
         .foregroundStyle(.red)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.08))
+        .background(Color.red.opacity(0.1))
     }
 
     private func send() {
@@ -253,26 +279,17 @@ private struct EmojiPickerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("常用表情")
-                .font(.caption)
+                .font(Theme.caption)
                 .foregroundStyle(.secondary)
             LazyVGrid(columns: columns, spacing: 4) {
                 ForEach(Self.emojis, id: \.self) { emoji in
-                    Button {
-                        onPick(emoji)
-                    } label: {
-                        Text(emoji)
-                            .font(.system(size: 20))
-                            .frame(width: 30, height: 30)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("表情 \(emoji)")
+                    EmojiCell(emoji: emoji) { onPick(emoji) }
                 }
             }
             Divider()
             Button(action: onMore) {
                 Label("更多表情…", systemImage: "face.smiling")
-                    .font(.system(size: 12))
+                    .font(Theme.secondary)
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.accentColor)
@@ -283,27 +300,71 @@ private struct EmojiPickerView: View {
     }
 }
 
+/// 表情格子：悬停高亮，提示可点按
+private struct EmojiCell: View {
+    let emoji: String
+    let onPick: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onPick) {
+            Text(emoji)
+                .font(.system(size: 20))
+                .frame(width: 30, height: 30)
+                .background(
+                    hovering ? Theme.fillHover : Color.clear,
+                    in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("表情 \(emoji)")
+    }
+}
+
+/// 聚焦/失焦回调：NSTextView 的 textDidBeginEditing 在点击聚焦时不触发，改由子类上报
+private final class ComposerTextView: NSTextView {
+    var onFocusChange: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocusChange?(true) }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocusChange?(false) }
+        return ok
+    }
+}
+
 /// 多行输入：Enter 发送、Shift+Enter 换行；输入法合成期间的回车交给 IME 上屏。
 struct GrowingTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
     let onSend: () -> Void
+    var onFocusChange: (Bool) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSTextView.scrollableTextView()
+        let scrollView = NSScrollView()
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
-        guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
+        scrollView.hasHorizontalScroller = false
+
+        let textView = ComposerTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.drawsBackground = false
-        textView.font = NSFont.systemFont(ofSize: 13.5)
+        textView.font = NSFont.systemFont(ofSize: 13)
         textView.textColor = NSColor.labelColor
         textView.insertionPointColor = NSColor.labelColor
         textView.textContainerInset = NSSize(width: 4, height: 6)
@@ -314,9 +375,16 @@ struct GrowingTextView: NSViewRepresentable {
         textView.allowsUndo = true
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         textView.string = text
+        textView.onFocusChange = { [weak coordinator = context.coordinator] focused in
+            coordinator?.parent.onFocusChange(focused)
+        }
+        scrollView.documentView = textView
         return scrollView
     }
 
@@ -357,7 +425,10 @@ struct GrowingTextView: NSViewRepresentable {
             guard let layoutManager = textView.layoutManager, let textContainer = textView.textContainer else { return }
             layoutManager.ensureLayout(for: textContainer)
             let used = layoutManager.usedRect(for: textContainer)
-            let target = min(140, max(34, ceil(used.height) + textView.textContainerInset.height * 2 + 2))
+            let target = min(
+                ComposerMetrics.maxEditorHeight,
+                max(ComposerMetrics.minEditorHeight, ceil(used.height) + textView.textContainerInset.height * 2 + 2)
+            )
             guard abs(parent.height - target) > 0.5 else { return }
             DispatchQueue.main.async { [parent] in
                 parent.height = target

@@ -57,11 +57,11 @@ struct ConnectingView: View {
         VStack(spacing: 14) {
             ProgressView()
             Text("正在连接服务器…")
-                .font(.callout)
+                .font(Theme.secondary)
                 .foregroundStyle(.secondary)
             if let error = engine.lastError {
                 Text(error)
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 360)
@@ -99,7 +99,12 @@ struct MainView: View {
                     ContentUnavailableView {
                         Label("选择会话", systemImage: "bubble.left.and.bubble.right")
                     } description: {
-                        Text("从左侧选择一个会话，或按 ⌘N 新建会话，开始端到端加密聊天。")
+                        Text("从左侧选择一个会话，或新建会话开始聊天。")
+                    } actions: {
+                        Button("新建会话") {
+                            NotificationCenter.default.post(name: .echoNewChat, object: nil)
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                 }
             }
@@ -122,10 +127,10 @@ private struct ConnectionBanner: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Theme.secondaryMedium)
                 if engine.phase == .reconnecting, let error = engine.lastError {
                     Text(error)
-                        .font(.system(size: 11))
+                        .font(Theme.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -140,9 +145,9 @@ private struct ConnectionBanner: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(engine.phase == .connecting ? 0.08 : 0.12))
+        .background(Color.orange.opacity(0.1))
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)

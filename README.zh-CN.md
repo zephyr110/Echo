@@ -76,3 +76,7 @@ scripts/              XCFramework 与 Echo.app / Echo.dmg 打包
 - 单设备身份：不支持多设备同步、密钥备份与恢复；重装或换机后旧会话不可解。
 - 仅 1:1 会话；ad-hoc 签名，无 Developer ID 与公证。
 - 服务端单机 SQLite，不终止 TLS；远程部署需在 HTTPS/WSS 反向代理之后，并在代理层限流。
+
+## 许可协议
+
+[MIT](LICENSE) © 2026 Zephyr
