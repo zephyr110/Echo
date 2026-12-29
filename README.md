@@ -25,6 +25,19 @@ open dist/Echo.app
 
 `build-app.sh` rebuilds the xcframework automatically when it is missing or `crates/echo-crypto` has changed; `cargo run -p echo-server --release` runs the server standalone.
 
+## Server deployment
+
+```bash
+cargo build --release -p echo-server   # binary at target/release/echo-server
+ECHO_BIND=127.0.0.1:4000 ECHO_DATA_DIR=/var/lib/echo ./target/release/echo-server
+```
+
+- Env vars: `ECHO_BIND` (default `127.0.0.1:4000`), `ECHO_DATA_DIR` (default `./data`; holds `echo.db` and `files/`), `ECHO_TOKEN_TTL_DAYS` (default `30`). Run it under a supervisor such as systemd with a dedicated user.
+- TLS: the server does not terminate TLS. Put it behind an HTTPS/WSS reverse proxy (Caddy or nginx) that forwards WebSocket upgrades on `/ws`, allows request bodies over 25 MB, and keeps `echo-server` bound to loopback.
+- Rate limiting: login and registration allow 10 requests per minute per IP and per account. Behind a reverse proxy every request appears to come from the proxy address, so all users share one IP bucket — enforce per-IP limits at the proxy layer.
+- Back up `ECHO_DATA_DIR` regularly; `GET /api/health` is the health check.
+- Clients reach a remote server over `https://` only, set in Settings or on the login screen.
+
 ## Architecture
 
 ```mermaid

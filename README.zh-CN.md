@@ -25,6 +25,19 @@ open dist/Echo.app
 
 `build-app.sh` 会在 xcframework 缺失或 `crates/echo-crypto` 有更新时自动重建；`cargo run -p echo-server --release` 可单独启动服务端。
 
+## 服务端部署
+
+```bash
+cargo build --release -p echo-server   # 产物：target/release/echo-server
+ECHO_BIND=127.0.0.1:4000 ECHO_DATA_DIR=/var/lib/echo ./target/release/echo-server
+```
+
+- 环境变量：`ECHO_BIND`（默认 `127.0.0.1:4000`）、`ECHO_DATA_DIR`（默认 `./data`，存 `echo.db` 与 `files/`）、`ECHO_TOKEN_TTL_DAYS`（默认 `30`）。用 systemd 等守护进程以专用用户常驻。
+- TLS：服务端不终止 TLS，需放在 HTTPS/WSS 反向代理（Caddy 或 nginx）之后：转发 `/ws` 的 WebSocket Upgrade、请求体上限放到 25 MB 以上、`ECHO_BIND` 保持只听回环。
+- 限流：登录/注册按 IP 与账号各限 10 次/分钟。走反向代理后服务端看到的来源 IP 都是代理地址，所有用户共用一个 IP 配额——按真实 IP 的限流要在代理层做。
+- 定期备份 `ECHO_DATA_DIR`（`echo.db` + `files/`）；`GET /api/health` 可做健康检查。
+- 客户端远程连接必须用 `https://`，在设置或登录页「更改服务器…」里填写。
+
 ## 架构
 
 ```mermaid
