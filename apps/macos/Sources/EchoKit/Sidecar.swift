@@ -1,5 +1,6 @@
 import Foundation
 
+#if os(macOS)
 /// 本地 companion 进程：serverURL 指向本机且未运行时拉起内置 echo-server。
 public struct Sidecar: Sendable {
     public let binaryURL: URL
@@ -43,3 +44,4 @@ public struct Sidecar: Sendable {
         return nil
     }
 }
+#endif

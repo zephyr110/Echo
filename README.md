@@ -2,7 +2,7 @@
 
 [中文](README.zh-CN.md)
 
-An end-to-end encrypted macOS desktop messenger: native SwiftUI client + Rust server + Olm (vodozemac) E2EE.
+An end-to-end encrypted messenger: native SwiftUI clients for macOS and iOS + Rust server + Olm (vodozemac) E2EE.
 
 ## Features
 
@@ -24,6 +24,19 @@ open dist/Echo.app
 ```
 
 `build-app.sh` rebuilds the xcframework automatically when it is missing or `crates/echo-crypto` has changed; `cargo run -p echo-server --release` runs the server standalone.
+
+### iOS (simulator)
+
+Requires Xcode 16+, Rust stable, and the iOS simulator Rust target:
+
+```bash
+rustup target add aarch64-apple-ios-sim   # crypto slice for the simulator
+./scripts/build-ios.sh                    # build dist-ios/Echo.app (iOS 18+)
+./scripts/run-ios-sim.sh                  # install & launch on the "iPhone 17 Pro" simulator
+./scripts/run-ios-sim.sh "iPhone 17"      # or pick another available simulator
+```
+
+The iOS app reuses `EchoKit` from `apps/macos` and has no embedded server: it connects to `http://127.0.0.1:4000` by default (the simulator reaches a server running on the host) and the server address can be changed on the login screen.
 
 ## Server deployment
 
@@ -74,7 +87,8 @@ crates/echo-protocol  wire protocol DTOs and shared fixtures
 crates/echo-crypto    E2EE (vodozemac Olm) + C ABI
 crates/echo-server    axum + SQLite server
 apps/macos            SwiftUI client (EchoKit service layer + EchoApp UI)
-scripts/              XCFramework and Echo.app / Echo.dmg packaging
+apps/ios              SwiftUI iOS client (reuses EchoKit; EchoMobile UI)
+scripts/              XCFramework and Echo.app / Echo.dmg / iOS simulator packaging
 ```
 
 ## Security model
@@ -89,6 +103,7 @@ scripts/              XCFramework and Echo.app / Echo.dmg packaging
 - Single-device identity: no multi-device sync, key backup, or recovery; old sessions cannot be recovered after a reinstall or device change.
 - 1:1 conversations only; ad-hoc signing with no Developer ID or notarization.
 - Single-node SQLite server without TLS termination; remote deployments need an HTTPS/WSS reverse proxy and rate limiting at the proxy layer.
+- The iOS client is built for the simulator only (no device signing); notifications are local and only shown while the app is running.
 
 ## License
 

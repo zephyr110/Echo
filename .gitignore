@@ -30,9 +30,11 @@ yarn-error.log*
 # rust
 /target
 
-# swift / macOS
+# swift / macOS / iOS
 apps/macos/.build
 apps/macos/Vendor
 apps/macos/dist
+apps/ios/.build
+dist-ios
 .swiftpm
 DerivedData

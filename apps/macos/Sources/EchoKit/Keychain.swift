@@ -23,6 +23,7 @@ public struct KeychainStore: Sendable {
 
     /// ad-hoc 签名的构建每次重编签名都会变，旧 Keychain 条目的 ACL 对不上会弹授权框把启动卡死，所以直接走文件回退。
     public static func isAdHocSigned() -> Bool {
+        #if os(macOS)
         var code: SecCode?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
         var staticCode: SecStaticCode?
@@ -32,6 +33,10 @@ public struct KeychainStore: Sendable {
               let dict = info as? [String: Any],
               let flags = dict[kSecCodeInfoFlags as String] as? UInt32 else { return false }
         return flags & 0x2 != 0 // CS_ADHOC
+        #else
+        // SecCode* 仅 macOS；iOS 手工构建同样是 ad-hoc 签名，Keychain 会因每次重签 ACL 失配，统一走文件回退
+        return true
+        #endif
     }
 
     public func loadOrCreateMasterKey() throws -> Data {

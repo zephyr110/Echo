@@ -3,7 +3,8 @@ import PackageDescription
 
 let package = Package(
     name: "Echo",
-    platforms: [.macOS(.v15)],
+    // EchoKit 同时被 apps/ios 以 iOS 目标复用；EchoApp 目标本身仍只编 macOS
+    platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
         .library(name: "EchoKit", targets: ["EchoKit"]),
         .executable(name: "EchoApp", targets: ["EchoApp"]),
