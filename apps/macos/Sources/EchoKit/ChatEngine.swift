@@ -120,12 +120,17 @@ public final class ChatEngine {
     // MARK: - 认证
 
     public func register(username: String, password: String, displayName: String? = nil) async throws {
+        let generation = sessionGeneration
         let auth = try await api.register(username: username, password: password, displayName: displayName)
+        try ensureCurrent(generation)
         try await completeAuth(auth)
     }
 
     public func login(username: String, password: String) async throws {
+        let generation = sessionGeneration
         let auth = try await api.login(username: username, password: password)
+        // 认证请求在途时若已 shutdown/切换服务器：丢弃过期响应，避免写 token 与误清库
+        try ensureCurrent(generation)
         try await completeAuth(auth)
     }
 
@@ -585,7 +590,7 @@ public final class ChatEngine {
         if let engineError = error as? EngineError { return engineError == .notConnected }
         if let wsError = error as? WSClientError {
             switch wsError {
-            case .notConnected, .closed: return true
+            case .notConnected, .closed, .timeout: return true
             case .badFrame, .server: return false
             }
         }

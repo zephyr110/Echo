@@ -7,6 +7,7 @@ on:
       - "crates/**"
       - "protocol/**"
       - "apps/macos/**"
+      - "apps/ios/**"
       - "scripts/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -17,6 +18,7 @@ on:
       - "crates/**"
       - "protocol/**"
       - "apps/macos/**"
+      - "apps/ios/**"
       - "scripts/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -40,6 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+      # 模拟器切片进 XCFramework，供 EchoMobile 编译
+      - run: rustup target add aarch64-apple-ios-sim
       - run: ./scripts/build-crypto-xcframework.sh
       # 集成测试会拉起 target/debug/echo-server
       - run: cargo build -p echo-server
@@ -47,6 +51,7 @@ jobs:
         working-directory: apps/macos
       - run: swift test
         working-directory: apps/macos
+      - run: ./scripts/build-ios.sh
       - run: ./scripts/build-app.sh
       - run: codesign --verify --strict dist/Echo.app
       - run: hdiutil verify dist/Echo.dmg

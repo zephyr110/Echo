@@ -8,7 +8,11 @@ BUNDLE_ID="studio.echo.mobile"
 DEVICE="${1:-iPhone 17 Pro}"
 if [ $# -gt 0 ]; then shift; fi
 [ -d "$APP" ] || { echo "先执行 scripts/build-ios.sh 生成 $APP" >&2; exit 1; }
-UDID="$(xcrun simctl list devices available | grep -E "^[[:space:]]+${DEVICE} \(" | head -1 | grep -oE '[0-9A-F-]{36}' || true)"
+# 按设备名精确匹配（grep -F 不做正则解释）；优先已启动的那台，避免同名跨 runtime 选到别的实例
+UDID="$(xcrun simctl list devices booted | grep -F "    ${DEVICE} (" | head -1 | grep -oE '[0-9A-F-]{36}' || true)"
+if [ -z "$UDID" ]; then
+  UDID="$(xcrun simctl list devices available | grep -F "    ${DEVICE} (" | head -1 | grep -oE '[0-9A-F-]{36}' || true)"
+fi
 [ -n "$UDID" ] || { echo "未找到可用模拟器：$DEVICE" >&2; exit 1; }
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null

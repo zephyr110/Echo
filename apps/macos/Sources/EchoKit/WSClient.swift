@@ -3,6 +3,7 @@ import Foundation
 public enum WSClientError: Error, LocalizedError, Equatable {
     case notConnected
     case closed(String)
+    case timeout
     case badFrame(String)
     case server(code: String, message: String)
 
@@ -10,6 +11,7 @@ public enum WSClientError: Error, LocalizedError, Equatable {
         switch self {
         case .notConnected: return "连接已断开"
         case .closed(let reason): return "连接已断开：\(reason)"
+        case .timeout: return "服务器响应超时"
         case .badFrame(let reason): return "无法解析的帧：\(reason)"
         case .server(let code, let message): return "\(message)（\(code)）"
         }
@@ -18,6 +20,8 @@ public enum WSClientError: Error, LocalizedError, Equatable {
 
 /// WebSocket 客户端：request/reply（按 id 配对）+ 服务端推送事件。
 public actor WSClient {
+    /// 单个请求的回执期限；超时视为连接僵死（如后台产生的半开 socket），断开交给上层重连
+    private static let requestTimeoutNanos: UInt64 = 20_000_000_000
     private let url: URL
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -83,6 +87,10 @@ public actor WSClient {
                     self.failPending(id: id, error: WSClientError.closed(error.localizedDescription))
                 }
             }
+            Task {
+                try? await Task.sleep(nanoseconds: Self.requestTimeoutNanos)
+                self.expireRequest(id: id)
+            }
         }
         if reply.ok {
             return reply.data ?? .object([:])
@@ -116,14 +124,25 @@ public actor WSClient {
             }
         } catch {
             guard task === wsTask else { return }
-            let reason = error.localizedDescription
-            task = nil
-            receiveTask = nil
-            session?.invalidateAndCancel()
-            session = nil
-            failAllPending(WSClientError.closed(reason))
-            onDisconnect?(reason)
+            handleConnectionFailure(reason: error.localizedDescription, error: WSClientError.closed(error.localizedDescription))
         }
+    }
+
+    /// 回执超时且仍在等待：判定连接已僵死，整体断开并通知上层重连（重连后会补发 pending）
+    private func expireRequest(id: String) {
+        guard pending[id] != nil else { return }
+        handleConnectionFailure(reason: WSClientError.timeout.localizedDescription, error: WSClientError.timeout)
+    }
+
+    private func handleConnectionFailure(reason: String, error: Error) {
+        receiveTask?.cancel()
+        receiveTask = nil
+        task?.cancel(with: .abnormalClosure, reason: nil)
+        task = nil
+        session?.invalidateAndCancel()
+        session = nil
+        failAllPending(error)
+        onDisconnect?(reason)
     }
 
     private func handle(_ text: String) {

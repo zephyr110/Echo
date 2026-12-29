@@ -5,6 +5,9 @@ import EchoKit
 struct RootView: View {
     @State private var model = AppModel.shared
     @AppStorage("appearance") private var appearance = "system"
+    @Environment(\.scenePhase) private var scenePhase
+    /// 只有真正进过后台再回前台才强制重连（控制中心等 .inactive 过渡不算）
+    @State private var wasBackgrounded = false
 
     var body: some View {
         Group {
@@ -31,6 +34,21 @@ struct RootView: View {
             }
         }
         .task { model.boot() }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                wasBackgrounded = true
+            case .active:
+                guard wasBackgrounded else { break }
+                wasBackgrounded = false
+                // 回前台：后台期间 socket 可能已半开/被挂起，强制重连并补拉离线消息
+                if let engine = model.engine, engine.me != nil {
+                    Task { await engine.retryConnection() }
+                }
+            default:
+                break
+            }
+        }
         .preferredColorScheme(preferredScheme)
         .onChange(of: totalUnread, initial: true) { _, count in
             Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }

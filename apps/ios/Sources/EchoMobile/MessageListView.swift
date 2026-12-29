@@ -6,6 +6,7 @@ struct MessageListView: View {
     let peerId: String
     let messages: [StoredMessage]
     let isTyping: Bool
+    let onError: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isNearBottom = true
@@ -146,7 +147,13 @@ struct MessageListView: View {
     }
 
     private func retry(_ message: StoredMessage) {
-        Task { try? await engine.resend(clientMsgId: message.clientMsgId) }
+        Task { @MainActor in
+            do {
+                try await engine.resend(clientMsgId: message.clientMsgId)
+            } catch {
+                onError(error.localizedDescription)
+            }
+        }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {

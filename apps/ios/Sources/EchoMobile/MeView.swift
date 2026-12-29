@@ -8,6 +8,7 @@ struct MeView: View {
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("notificationPreview") private var notificationPreview = false
     @State private var confirmLogout = false
+    @State private var blockErrorText: String?
 
     private var model: AppModel { AppModel.shared }
 
@@ -85,12 +86,24 @@ struct MeView: View {
                             Text(engine.contacts.first { $0.id == userId }?.displayName ?? userId)
                             Spacer()
                             Button("解除屏蔽") {
-                                Task { try? await engine.unblock(userId: userId) }
+                                Task { @MainActor in
+                                    do {
+                                        try await engine.unblock(userId: userId)
+                                        blockErrorText = nil
+                                    } catch {
+                                        blockErrorText = error.localizedDescription
+                                    }
+                                }
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
                     }
+                }
+                if let blockErrorText {
+                    Text(blockErrorText)
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
                 Text("屏蔽后双方都无法向对方发送消息；可在聊天中随时解除。")
                     .font(.caption)

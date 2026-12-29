@@ -33,11 +33,10 @@ cp "$BIN" "$APP/EchoMobile"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# 图标：复用 macOS 的 make-icon.swift 生成 1024 图，再交给 actool 编成 iOS 资源
+# 图标：iOS 图标须满版不透明（无 alpha、无留白圆角，系统自裁圆角），用 --ios 模式单独生成
 ASSETS="$TMP_DIR/Assets.xcassets"
 mkdir -p "$ASSETS/AppIcon.appiconset"
-swift scripts/make-icon.swift "$TMP_DIR/AppIcon.iconset"
-cp "$TMP_DIR/AppIcon.iconset/icon_512x512@2x.png" "$ASSETS/AppIcon.appiconset/icon-1024.png"
+swift scripts/make-icon.swift "$ASSETS/AppIcon.appiconset/icon-1024.png" --ios
 cat > "$ASSETS/Contents.json" <<'JSON'
 {"info":{"author":"xcode","version":1}}
 JSON

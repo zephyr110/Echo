@@ -8,6 +8,8 @@ struct ChatView: View {
     @State private var showInfo = false
     @State private var errorText: String?
     @State private var didAutoSend = false
+    @State private var isVisible = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private var peer: UserPublic? {
         engine.contacts.first { $0.id == peerId }
@@ -37,13 +39,19 @@ struct ChatView: View {
             if let errorText {
                 AttachmentErrorBanner(text: errorText) { self.errorText = nil }
             }
-            MessageListView(engine: engine, peerId: peerId, messages: messages, isTyping: isTyping)
+            MessageListView(engine: engine, peerId: peerId, messages: messages, isTyping: isTyping) { errorText = $0 }
         }
         .background(Color(uiColor: .systemBackground))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isBlocked {
                 BlockedBar {
-                    Task { try? await engine.unblock(userId: peerId) }
+                    Task { @MainActor in
+                        do {
+                            try await engine.unblock(userId: peerId)
+                        } catch {
+                            errorText = error.localizedDescription
+                        }
+                    }
                 }
             } else {
                 ComposerView(engine: engine, peerId: peerId)
@@ -84,16 +92,45 @@ struct ChatView: View {
         .sheet(isPresented: $showInfo) {
             if let peer {
                 ContactProfileView(engine: engine, contact: peer)
+            } else {
+                // 已不是联系人（被删好友/对方移除）：给可关闭的说明页，别弹空白 sheet
+                NavigationStack {
+                    ContentUnavailableView(
+                        "联系人不存在",
+                        systemImage: "person.slash",
+                        description: Text("对方可能已解除联系人关系")
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("关闭") { showInfo = false }
+                        }
+                    }
+                }
             }
         }
         .onAppear {
+            isVisible = true
             engine.openConversation(peerId: peerId)
             if DebugHooks.openProfile { showInfo = true }
         }
         .onDisappear {
+            isVisible = false
             if engine.activePeerID == peerId { engine.closeConversation() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                // 回前台且会话仍在屏上：恢复 activePeerID 并补记已读
+                guard isVisible else { return }
+                engine.openConversation(peerId: peerId)
+                Task { await engine.markRead(peerId: peerId) }
+            } else if engine.activePeerID == peerId {
+                // 进后台/失活立即退出当前会话：iOS 切后台不触发 onDisappear，否则后台仍在自动已读
+                engine.closeConversation()
+            }
+        }
         .task(id: peerId) {
+            // peerId 变化（同层级替换导航路径复用本视图）时同步 activePeerID 并重载消息
+            engine.openConversation(peerId: peerId)
             errorText = nil
             await engine.markRead(peerId: peerId)
             if !didAutoSend, let text = DebugHooks.autoSendText {

@@ -110,6 +110,15 @@ struct ComposerView: View {
             .presentationDragIndicator(.visible)
         }
         .onAppear { restoreDraft(for: peerId) }
+        .onChange(of: peerId) { oldPeer, newPeer in
+            // 同层级替换导航路径时本视图被复用承载另一会话：先收尾旧会话状态，再载入新草稿
+            typingTask?.cancel()
+            draftTask?.cancel()
+            flushDraft(for: oldPeer)
+            engine.setTyping(false, to: oldPeer)
+            errorText = nil
+            restoreDraft(for: newPeer)
+        }
         .onChange(of: text) { _, value in
             if pendingRestore == value {
                 pendingRestore = nil

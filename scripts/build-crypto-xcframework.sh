@@ -17,12 +17,15 @@ if [ -n "${ECHO_CRYPTO_TARGET:-}" ]; then
   TARGETS=("$ECHO_CRYPTO_TARGET")
 else
   TARGETS=("$HOST_TARGET")
-  INSTALLED="$(rustup target list --installed)"
-  for t in aarch64-apple-ios-sim aarch64-apple-ios; do
-    if printf '%s\n' "$INSTALLED" | grep -qx "$t"; then
-      TARGETS+=("$t")
-    fi
-  done
+  # 只有 rustup 管理的工具链才有 target 列表；Homebrew 的 cargo-only 工具链直接只建宿主切片
+  if command -v rustup >/dev/null 2>&1; then
+    INSTALLED="$(rustup target list --installed)"
+    for t in aarch64-apple-ios-sim aarch64-apple-ios; do
+      if printf '%s\n' "$INSTALLED" | grep -qx "$t"; then
+        TARGETS+=("$t")
+      fi
+    done
+  fi
 fi
 
 ARGS=()

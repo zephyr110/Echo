@@ -48,7 +48,13 @@ struct ContactsView: View {
                     .buttonStyle(.plain)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
-                            Task { @MainActor in try? await engine.removeContact(userId: contact.id) }
+                            Task { @MainActor in
+                                do {
+                                    try await engine.removeContact(userId: contact.id)
+                                } catch {
+                                    errorText = error.localizedDescription
+                                }
+                            }
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
@@ -129,9 +135,13 @@ struct ContactsView: View {
         searching = true
         defer { searching = false }
         do {
-            results = try await engine.searchUsers(trimmed)
+            let users = try await engine.searchUsers(trimmed)
+            // .task(id: query) 取消后 WS 请求仍会返回：丢弃过期结果，别覆盖清空/新查询的结果
+            guard !Task.isCancelled else { return }
+            results = users
             errorText = nil
         } catch {
+            guard !Task.isCancelled else { return }
             errorText = error.localizedDescription
         }
     }

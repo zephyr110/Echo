@@ -83,6 +83,7 @@ struct ContactProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var safetyNumber: String?
     @State private var safetyError: String?
+    @State private var actionError: String?
     @State private var copied = false
 
     private var user: UserPublic {
@@ -145,7 +146,12 @@ struct ContactProfileView: View {
                         toggleBlock()
                     }
                 } footer: {
-                    Text("屏蔽后双方都无法向对方发送消息；可在此处随时解除。")
+                    if let actionError {
+                        Text(actionError)
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("屏蔽后双方都无法向对方发送消息；可在此处随时解除。")
+                    }
                 }
             }
             .navigationTitle("联系人资料")
@@ -168,11 +174,16 @@ struct ContactProfileView: View {
     }
 
     private func toggleBlock() {
+        actionError = nil
         Task { @MainActor in
-            if blocked {
-                try? await engine.unblock(userId: user.id)
-            } else {
-                try? await engine.block(userId: user.id)
+            do {
+                if blocked {
+                    try await engine.unblock(userId: user.id)
+                } else {
+                    try await engine.block(userId: user.id)
+                }
+            } catch {
+                actionError = error.localizedDescription
             }
         }
     }

@@ -128,14 +128,22 @@ enum AttachmentActions {
         return last.isEmpty || last == "." || last == ".." ? "attachment" : last
     }
 
-    /// 解密后的明文落临时目录供 ShareLink 分享/存储；登出时统一清理
+    /// 解密后的明文落临时目录供 ShareLink 分享/存储；同一附件固定目录覆盖写，关闭预览即删
     static func writeTemporary(data: Data, id: String, name: String) -> URL? {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("EchoAttachments/\(id)", isDirectory: true)
+        let dir = directory(for: id)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(safeName(name))
         guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
         return url
+    }
+
+    static func removeTemporary(id: String) {
+        try? FileManager.default.removeItem(at: directory(for: id))
+    }
+
+    private static func directory(for id: String) -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("EchoAttachments/\(safeName(id))", isDirectory: true)
     }
 }
 
@@ -193,7 +201,7 @@ struct ImageAttachmentView: View {
         }
         .sheet(isPresented: $showPreview) {
             if let data {
-                AttachmentPreviewSheet(name: file.name, data: data)
+                AttachmentPreviewSheet(id: file.id, name: file.name, data: data)
             }
         }
     }
@@ -233,7 +241,7 @@ struct FileAttachmentView: View {
         .accessibilityAddTraits(.isButton)
         .sheet(isPresented: $showPreview) {
             if let data {
-                AttachmentPreviewSheet(name: file.name, data: data)
+                AttachmentPreviewSheet(id: file.id, name: file.name, data: data)
             }
         }
     }
@@ -260,6 +268,7 @@ struct FileAttachmentView: View {
 
 /// 附件全屏预览：图片缩放适配，底部文件信息；右上角分享/存储（可存相册或「文件」）
 struct AttachmentPreviewSheet: View {
+    let id: String
     let name: String
     let data: Data
     @Environment(\.dismiss) private var dismiss
@@ -308,7 +317,11 @@ struct AttachmentPreviewSheet: View {
             }
         }
         .task {
-            fileURL = AttachmentActions.writeTemporary(data: data, id: UUID().uuidString, name: name)
+            fileURL = AttachmentActions.writeTemporary(data: data, id: id, name: name)
+        }
+        .onDisappear {
+            // 关闭预览即删掉明文副本，不在 tmp 里堆积
+            AttachmentActions.removeTemporary(id: id)
         }
     }
 }

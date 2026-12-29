@@ -73,6 +73,9 @@ final class AppModel {
 
     func logout() async {
         Self.clearTemporaryAttachments()
+        // 登出即清掉上一账号的通知（会话名/可选预览）与待打开会话，避免下个账号看到残留
+        pendingPeerId = nil
+        notifications.clearAll()
         await engine?.logout()
     }
 
@@ -81,7 +84,7 @@ final class AppModel {
         pendingPeerId = peerId
     }
 
-    private func activateNotificationsIfNeeded() {
+    func activateNotificationsIfNeeded() {
         guard !notificationsActivated else { return }
         notifications.activate()
         notificationsActivated = true
@@ -97,10 +100,11 @@ final class AppModel {
         )
     }
 
-    /// 附件预览会落盘到临时目录，登出时清掉明文
+    /// 附件预览与发送中转会落盘到临时目录，登出时清掉明文
     static func clearTemporaryAttachments() {
-        try? FileManager.default.removeItem(
-            at: FileManager.default.temporaryDirectory.appendingPathComponent("EchoAttachments", isDirectory: true)
-        )
+        let tmp = FileManager.default.temporaryDirectory
+        for name in ["EchoAttachments", "EchoOutgoing"] {
+            try? FileManager.default.removeItem(at: tmp.appendingPathComponent(name, isDirectory: true))
+        }
     }
 }
