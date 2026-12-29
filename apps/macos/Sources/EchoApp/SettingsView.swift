@@ -17,12 +17,13 @@ struct SettingsView: View {
                     Text("深色").tag("dark")
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
             }
 
             Section("通知") {
                 Toggle("在通知中显示消息内容", isOn: $notificationPreview)
                 Text("关闭时仅在通知中提示「新消息」。")
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.secondary)
             }
 
@@ -32,7 +33,7 @@ struct SettingsView: View {
                     .disabled(model.isLoggedIn)
                 HStack {
                     Text(model.isLoggedIn ? "退出登录后可切换服务器" : "当前：\(model.serverURLString)")
-                        .font(.caption)
+                        .font(Theme.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("应用并重新连接") {
@@ -42,7 +43,7 @@ struct SettingsView: View {
                 }
                 if !serverURLValid {
                     Text("远程服务器必须使用 https://（本机可使用 http://127.0.0.1）")
-                        .font(.caption)
+                        .font(Theme.caption)
                         .foregroundStyle(.red)
                 }
             }
@@ -51,7 +52,7 @@ struct SettingsView: View {
                 let blocked = blockedUsers
                 if blocked.isEmpty {
                     Text("未屏蔽任何联系人")
-                        .font(.caption)
+                        .font(Theme.caption)
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(blocked, id: \.self) { userId in
@@ -67,7 +68,7 @@ struct SettingsView: View {
                     }
                 }
                 Text("屏蔽后双方都无法向对方发送消息；可在聊天中随时解除。")
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.secondary)
             }
 
@@ -76,11 +77,11 @@ struct SettingsView: View {
                 LabeledContent("协议", value: "Echo 协议 v\(EchoProtocol.version)")
                 LabeledContent("开源许可", value: "MIT")
                 Text("消息与文件在离开本机前加密（Olm / vodozemac + AES-256-GCM），服务器只保存密文。")
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("身份密钥仅保存在本机，暂不支持多设备与密钥备份；重装或换机后旧会话不可恢复。")
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

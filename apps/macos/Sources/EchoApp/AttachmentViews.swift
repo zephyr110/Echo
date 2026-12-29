@@ -55,7 +55,7 @@ struct ImageAttachmentView: View {
                         .scaledToFit()
                         .frame(maxWidth: 220, maxHeight: 220)
                 } else {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.radiusMedia, style: .continuous)
                         .fill(Color.primary.opacity(0.08))
                         .frame(width: 180, height: 120)
                         .overlay {
@@ -69,14 +69,16 @@ struct ImageAttachmentView: View {
                         }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedia, style: .continuous))
             .onTapGesture { AttachmentActions.open(engine: engine, file: file) }
             .help("点按打开图片")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("图片 \(file.name)，点按打开")
+            .accessibilityAddTraits(.isButton)
 
             Text(file.name)
-                .font(.system(size: 11))
+                .font(Theme.caption)
                 .lineLimit(1)
-                .opacity(0.85)
         }
         .task(id: file.id) {
             if let data = try? await engine.attachmentData(for: file), let loaded = NSImage(data: data) {
@@ -98,14 +100,16 @@ struct FileAttachmentView: View {
                 .font(.system(size: 15))
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Theme.bodyMedium)
                     .lineLimit(1)
                 Text(Theme.byteCount(file.size))
-                    .font(.system(size: 11))
-                    .opacity(0.8)
+                    .font(Theme.caption)
             }
         }
         .onTapGesture { AttachmentActions.saveAs(engine: engine, file: file) }
         .help("点按另存为")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("文件 \(file.name)，\(Theme.byteCount(file.size))，点按另存为")
+        .accessibilityAddTraits(.isButton)
     }
 }

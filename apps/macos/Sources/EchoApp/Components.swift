@@ -38,12 +38,39 @@ struct UnreadBadge: View {
 
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
-            .font(.system(size: 11, weight: .semibold))
+            .font(Theme.captionSemibold)
             .monospacedDigit()
             .foregroundStyle(.white)
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
             .background(Color.accentColor, in: Capsule())
             .accessibilityLabel("\(count) 条未读")
+    }
+}
+
+/// 工具条图标按钮：悬停时提亮并加底色，统一 28×28 命中区与提示
+struct IconButton: View {
+    let systemName: String
+    let title: String
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15))
+                .foregroundStyle(hovering ? Color.primary : Color.secondary)
+                .frame(width: 28, height: 28)
+                .background(
+                    hovering ? Theme.fillHover : Color.clear,
+                    in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(title)
+        .accessibilityLabel(title)
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import EchoKit
 
 struct LoginView: View {
@@ -7,12 +8,14 @@ struct LoginView: View {
 
     let engine: ChatEngine
 
+    @Environment(\.openSettings) private var openSettings
     @State private var mode: Mode = .login
     @State private var username = ""
     @State private var password = ""
     @State private var displayName = ""
     @State private var errorText: String?
     @State private var busy = false
+    @State private var submitHovering = false
     @FocusState private var focus: Field?
 
     var body: some View {
@@ -27,26 +30,35 @@ struct LoginView: View {
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 22) {
+            VStack(spacing: 20) {
                 VStack(spacing: 10) {
                     appIcon
                     Text("Echo")
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
-                    Text("端到端加密的桌面即时通讯")
-                        .font(.callout)
+                        .font(Theme.wordmark)
+                    Text("简洁的桌面即时通讯")
+                        .font(Theme.secondary)
                         .foregroundStyle(.secondary)
                 }
 
                 card
 
-                Text("服务器：\(AppModel.shared.serverURLString)")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                HStack(spacing: 4) {
+                    Text("服务器：\(AppModel.shared.serverURLString)")
+                        .foregroundStyle(.secondary)
+                    Button("更改服务器…") {
+                        NSApp.activate(ignoringOtherApps: true)
+                        openSettings()
+                    }
+                    .buttonStyle(.link)
+                }
+                .font(Theme.caption)
 
-                Text("身份密钥仅保存在本机，暂不支持多设备与密钥备份；重装或换机后旧会话不可恢复。")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                // 显式换行，避免「换机」被拆到两行
+                Text("身份密钥仅保存在本机，暂不支持多设备与密钥备份；\n重装或换机后旧会话不可恢复。")
+                    .font(Theme.caption)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: 340)
             .padding(40)
@@ -60,7 +72,7 @@ struct LoginView: View {
     }
 
     private var appIcon: some View {
-        RoundedRectangle(cornerRadius: 20, style: .continuous)
+        RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
             .fill(LinearGradient(colors: [.accentColor, .accentColor.opacity(0.72)], startPoint: .top, endPoint: .bottom))
             .frame(width: 72, height: 72)
             .overlay {
@@ -79,38 +91,48 @@ struct LoginView: View {
                 Text("注册").tag(Mode.register)
             }
             .pickerStyle(.segmented)
+            .controlSize(.large)
             .labelsHidden()
 
             TextField("用户名", text: $username)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.large)
+                .textFieldStyle(.plain)
+                .font(Theme.body)
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .background(fieldChrome(.username))
                 .focused($focus, equals: .username)
                 .onSubmit { focus = mode == .register ? .displayName : .password }
 
             if mode == .register {
                 TextField("显示名称（可选）", text: $displayName)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.large)
+                    .textFieldStyle(.plain)
+                    .font(Theme.body)
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .background(fieldChrome(.displayName))
                     .focused($focus, equals: .displayName)
                     .onSubmit { focus = .password }
             }
 
             SecureField("密码", text: $password)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.large)
+                .textFieldStyle(.plain)
+                .font(Theme.body)
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .background(fieldChrome(.password))
                 .focused($focus, equals: .password)
                 .onSubmit { submit() }
 
             if mode == .register {
                 Text("用户名 3–20 位字母、数字或下划线；密码 6–72 位。")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .font(Theme.caption)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -118,25 +140,48 @@ struct LoginView: View {
             Button(action: submit) {
                 HStack(spacing: 6) {
                     if busy {
-                        ProgressView().controlSize(.small)
+                        ProgressView().controlSize(.small).tint(.white)
                     }
                     Text(mode == .login ? "登录" : "创建账号")
-                        .fontWeight(.medium)
+                        .font(Theme.bodyEmphasis)
                 }
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(
+                    Color.accentColor.opacity(canSubmit && !busy ? 1 : 0.4),
+                    in: RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous)
+                )
+                .opacity(canSubmit && !busy && submitHovering ? 0.9 : 1)
+                .animation(.easeOut(duration: 0.12), value: canSubmit)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(.plain)
+            .onHover { submitHovering = $0 }
             .disabled(!canSubmit || busy)
             .keyboardShortcut(.defaultAction)
         }
-        .padding(20)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(24)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
                 .strokeBorder(.separator.opacity(0.5), lineWidth: 1)
         )
+        .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
         .animation(.default, value: mode)
+    }
+
+    /// 输入框统一外观：与主界面输入区同色同圆角，聚焦时用 accent 描边替代系统焦点环
+    private func fieldChrome(_ field: Field) -> some View {
+        let focused = focus == field
+        return RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous)
+            .fill(Color(nsColor: .textBackgroundColor))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous)
+                    .strokeBorder(
+                        focused ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.6),
+                        lineWidth: focused ? 1.5 : 1
+                    )
+            )
     }
 
     private var canSubmit: Bool {

@@ -26,26 +26,25 @@ struct SidebarView: View {
     @State private var showNewChat = false
     @State private var showProfile = false
     @State private var showLogoutConfirm = false
+    @State private var focusSearchOnAppear = false
     @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            if tab == .chats {
-                searchField
-            }
             Picker("分区", selection: $tab) {
                 ForEach(SidebarTab.allCases) { tab in
                     Text(tab.title).tag(tab)
                 }
             }
             .pickerStyle(.segmented)
+            .controlSize(.large)
             .labelsHidden()
             .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
+            .padding(.vertical, 8)
 
             switch tab {
             case .chats:
+                searchField
                 chatsList
             case .contacts:
                 ContactsView(engine: engine) { peerId in openChat(peerId) }
@@ -81,8 +80,13 @@ struct SidebarView: View {
             tab = .contacts
         }
         .onReceive(NotificationCenter.default.publisher(for: .echoFocusSearch)) { _ in
-            tab = .chats
-            searchFocused = true
+            // 从其他分区切回会话时搜索框才在树上，挂载后再聚焦
+            if tab == .chats {
+                searchFocused = true
+            } else {
+                tab = .chats
+                focusSearchOnAppear = true
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .echoSelectTab)) { note in
             if let selected = note.object as? SidebarTab {
@@ -104,10 +108,11 @@ struct SidebarView: View {
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
+                .font(.system(size: 13))
                 .foregroundStyle(.secondary)
             TextField("搜索", text: $searchText)
                 .textFieldStyle(.plain)
+                .font(Theme.body)
                 .focused($searchFocused)
             if !searchText.isEmpty {
                 Button {
@@ -115,16 +120,28 @@ struct SidebarView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.tertiary)
+                        .frame(width: 18, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除搜索")
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.vertical, 7)
+        .background(Theme.fillSubtle, in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .strokeBorder(searchFocused ? Color.accentColor : .clear, lineWidth: 1.5)
+        )
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .onAppear {
+            if focusSearchOnAppear {
+                focusSearchOnAppear = false
+                searchFocused = true
+            }
+        }
     }
 
     private var chatsList: some View {
@@ -220,13 +237,18 @@ struct SidebarView: View {
                 showProfile = true
             } label: {
                 HStack(spacing: 10) {
-                    AvatarView(name: engine.me?.displayName ?? "", id: engine.me?.id ?? "", size: 30)
+                    AvatarView(
+                        name: engine.me?.displayName ?? "",
+                        id: engine.me?.id ?? "",
+                        online: engine.phase == .synced,
+                        size: 32
+                    )
                     VStack(alignment: .leading, spacing: 1) {
                         Text(engine.me?.displayName ?? "未登录")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(Theme.bodyMedium)
                             .lineLimit(1)
                         Text(connectionLabel)
-                            .font(.caption2)
+                            .font(Theme.caption)
                             .foregroundStyle(engine.phase == .reconnecting ? Color.orange : Color.secondary)
                             .lineLimit(1)
                     }
@@ -250,7 +272,7 @@ struct SidebarView: View {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
             .menuStyle(.button)
@@ -261,8 +283,8 @@ struct SidebarView: View {
             .accessibilityLabel("更多操作")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
+        .padding(.vertical, 10)
+        .background(.regularMaterial)
         .overlay(alignment: .top) { Divider() }
         .confirmationDialog("退出当前账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
@@ -278,7 +300,7 @@ struct SidebarView: View {
         switch engine.phase {
         case .loggedOut: return "未登录"
         case .connecting: return "正在连接…"
-        case .synced: return "在线 · 端到端加密"
+        case .synced: return "在线"
         case .reconnecting: return "重新连接中…"
         }
     }
@@ -292,21 +314,22 @@ private struct ConversationRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            AvatarView(name: displayName, id: summary.peerId, online: peer?.online, size: 38)
-            VStack(alignment: .leading, spacing: 2) {
+            AvatarView(name: displayName, id: summary.peerId, online: peer?.online, size: 40)
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(displayName)
-                        .font(.system(size: 13, weight: .semibold))
+                        // 未读加粗、已读常规，扫视时能一眼分出待处理会话
+                        .font(summary.unreadCount > 0 ? Theme.bodyEmphasis : Theme.bodyMedium)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Text(timestamp)
-                        .font(.system(size: 11))
+                        .font(Theme.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(previewText)
-                        .font(.system(size: 12))
+                        .font(Theme.secondary)
                         .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -314,7 +337,7 @@ private struct ConversationRow: View {
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
     }
 
@@ -345,11 +368,11 @@ private struct ConversationRow: View {
             switch last.status {
             case .pending:
                 Image(systemName: "clock")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                    .font(Theme.micro)
+                    .foregroundStyle(.secondary)
             case .failed:
                 Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 11))
+                    .font(Theme.caption)
                     .foregroundStyle(.red)
             default:
                 EmptyView()
@@ -367,16 +390,16 @@ private struct MessageResultRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(peerName)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(Theme.bodyMedium)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Text(Theme.conversationTimestamp(message.createdAt))
-                    .font(.system(size: 11))
+                    .font(Theme.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Text(message.payload.preview)
-                .font(.system(size: 12))
+                .font(Theme.secondary)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
@@ -398,7 +421,7 @@ struct NewChatSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text("新建会话")
-                    .font(.headline)
+                    .font(Theme.bodyEmphasis)
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -418,16 +441,17 @@ struct NewChatSheet: View {
                         onSelect(contact.id)
                     } label: {
                         HStack(spacing: 10) {
-                            AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 32)
-                            VStack(alignment: .leading, spacing: 1) {
+                            AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 40)
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(contact.displayName)
-                                    .font(.system(size: 13))
+                                    .font(Theme.bodyMedium)
                                 Text("@\(contact.username)")
-                                    .font(.caption)
+                                    .font(Theme.secondary)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                         }
+                        .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
