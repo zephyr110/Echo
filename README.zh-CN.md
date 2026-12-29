@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-端到端加密的 macOS 桌面即时通讯应用：原生 SwiftUI 客户端 + Rust 服务端 + Olm (vodozemac) E2EE。
+端到端加密的即时通讯应用：原生 SwiftUI 客户端（macOS 与 iOS）+ Rust 服务端 + Olm (vodozemac) E2EE。
 
 ## 特性
 
@@ -24,6 +24,19 @@ open dist/Echo.app
 ```
 
 `build-app.sh` 会在 xcframework 缺失或 `crates/echo-crypto` 有更新时自动重建；`cargo run -p echo-server --release` 可单独启动服务端。
+
+### iOS（模拟器）
+
+需要 Xcode 16+、Rust stable 与 iOS 模拟器的 Rust 目标：
+
+```bash
+rustup target add aarch64-apple-ios-sim   # 模拟器用的加密库切片
+./scripts/build-ios.sh                    # 打包 dist-ios/Echo.app（iOS 18+）
+./scripts/run-ios-sim.sh                  # 安装并启动到 "iPhone 17 Pro" 模拟器
+./scripts/run-ios-sim.sh "iPhone 17"      # 也可指定其他可用模拟器
+```
+
+iOS 端复用 `apps/macos` 的 `EchoKit`，不内嵌服务端：默认连接 `http://127.0.0.1:4000`（模拟器可直连宿主机上运行的服务端），登录页可修改服务器地址。
 
 ## 架构
 
@@ -61,7 +74,8 @@ crates/echo-protocol  线协议 DTO 与共享 fixtures
 crates/echo-crypto    E2EE（vodozemac Olm）+ C ABI
 crates/echo-server    axum + SQLite 服务端
 apps/macos            SwiftUI 客户端（EchoKit 服务层 + EchoApp 界面）
-scripts/              XCFramework 与 Echo.app / Echo.dmg 打包
+apps/ios              SwiftUI iOS 客户端（复用 EchoKit；EchoMobile 界面）
+scripts/              XCFramework 与 Echo.app / Echo.dmg / iOS 模拟器版打包
 ```
 
 ## 安全模型
@@ -76,3 +90,4 @@ scripts/              XCFramework 与 Echo.app / Echo.dmg 打包
 - 单设备身份：不支持多设备同步、密钥备份与恢复；重装或换机后旧会话不可解。
 - 仅 1:1 会话；ad-hoc 签名，无 Developer ID 与公证。
 - 服务端单机 SQLite，不终止 TLS；远程部署需在 HTTPS/WSS 反向代理之后，并在代理层限流。
+- iOS 端目前只面向模拟器构建（无真机签名）；通知为本地通知，仅在 App 运行时显示。
