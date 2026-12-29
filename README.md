@@ -38,6 +38,19 @@ rustup target add aarch64-apple-ios-sim   # crypto slice for the simulator
 
 The iOS app reuses `EchoKit` from `apps/macos` and has no embedded server: it connects to `http://127.0.0.1:4000` by default (the simulator reaches a server running on the host) and the server address can be changed on the login screen.
 
+## Server deployment
+
+```bash
+cargo build --release -p echo-server   # binary at target/release/echo-server
+ECHO_BIND=127.0.0.1:4000 ECHO_DATA_DIR=/var/lib/echo ./target/release/echo-server
+```
+
+- Env vars: `ECHO_BIND` (default `127.0.0.1:4000`), `ECHO_DATA_DIR` (default `./data`; holds `echo.db` and `files/`), `ECHO_TOKEN_TTL_DAYS` (default `30`). Run it under a supervisor such as systemd with a dedicated user.
+- TLS: the server does not terminate TLS. Put it behind an HTTPS/WSS reverse proxy (Caddy or nginx) that forwards WebSocket upgrades on `/ws`, allows request bodies over 25 MB, and keeps `echo-server` bound to loopback.
+- Rate limiting: login and registration allow 10 requests per minute per IP and per account. Behind a reverse proxy every request appears to come from the proxy address, so all users share one IP bucket — enforce per-IP limits at the proxy layer.
+- Back up `ECHO_DATA_DIR` regularly; `GET /api/health` is the health check.
+- Clients reach a remote server over `https://` only, set in Settings or on the login screen.
+
 ## Architecture
 
 ```mermaid
@@ -91,3 +104,7 @@ scripts/              XCFramework and Echo.app / Echo.dmg / iOS simulator packag
 - 1:1 conversations only; ad-hoc signing with no Developer ID or notarization.
 - Single-node SQLite server without TLS termination; remote deployments need an HTTPS/WSS reverse proxy and rate limiting at the proxy layer.
 - The iOS client is built for the simulator only (no device signing); notifications are local and only shown while the app is running.
+
+## License
+
+[MIT](LICENSE) © 2026 Zephyr

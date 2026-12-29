@@ -38,6 +38,19 @@ rustup target add aarch64-apple-ios-sim   # 模拟器用的加密库切片
 
 iOS 端复用 `apps/macos` 的 `EchoKit`，不内嵌服务端：默认连接 `http://127.0.0.1:4000`（模拟器可直连宿主机上运行的服务端），登录页可修改服务器地址。
 
+## 服务端部署
+
+```bash
+cargo build --release -p echo-server   # 产物：target/release/echo-server
+ECHO_BIND=127.0.0.1:4000 ECHO_DATA_DIR=/var/lib/echo ./target/release/echo-server
+```
+
+- 环境变量：`ECHO_BIND`（默认 `127.0.0.1:4000`）、`ECHO_DATA_DIR`（默认 `./data`，存 `echo.db` 与 `files/`）、`ECHO_TOKEN_TTL_DAYS`（默认 `30`）。用 systemd 等守护进程以专用用户常驻。
+- TLS：服务端不终止 TLS，需放在 HTTPS/WSS 反向代理（Caddy 或 nginx）之后：转发 `/ws` 的 WebSocket Upgrade、请求体上限放到 25 MB 以上、`ECHO_BIND` 保持只听回环。
+- 限流：登录/注册按 IP 与账号各限 10 次/分钟。走反向代理后服务端看到的来源 IP 都是代理地址，所有用户共用一个 IP 配额——按真实 IP 的限流要在代理层做。
+- 定期备份 `ECHO_DATA_DIR`（`echo.db` + `files/`）；`GET /api/health` 可做健康检查。
+- 客户端远程连接必须用 `https://`，在设置或登录页「更改服务器…」里填写。
+
 ## 架构
 
 ```mermaid
@@ -91,3 +104,7 @@ scripts/              XCFramework 与 Echo.app / Echo.dmg / iOS 模拟器版打�
 - 仅 1:1 会话；ad-hoc 签名，无 Developer ID 与公证。
 - 服务端单机 SQLite，不终止 TLS；远程部署需在 HTTPS/WSS 反向代理之后，并在代理层限流。
 - iOS 端目前只面向模拟器构建（无真机签名）；通知为本地通知，仅在 App 运行时显示。
+
+## 许可协议
+
+[MIT](LICENSE) © 2026 Zephyr

@@ -40,21 +40,22 @@ struct FilesView: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: item.isImage ? "photo" : "doc.fill")
-                            .font(.system(size: 14))
+                            .font(.system(size: 17))
                             .foregroundStyle(Color.accentColor)
-                            .frame(width: 32, height: 32)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
+                            .frame(width: 40, height: 40)
+                            .background(Theme.fillSubtle, in: RoundedRectangle(cornerRadius: Theme.radiusMedia, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(item.name)
-                                .font(.system(size: 13))
+                                .font(Theme.bodyMedium)
                                 .lineLimit(1)
                             Text("\(peerName(item.peerId)) · \(Theme.byteCount(item.size)) · \(Theme.conversationTimestamp(item.date))")
-                                .font(.caption)
+                                .font(Theme.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
                     }
+                    .padding(.vertical, 8)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

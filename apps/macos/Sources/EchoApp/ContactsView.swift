@@ -17,7 +17,7 @@ struct ContactsView: View {
             searchField
             if let errorText {
                 Text(errorText)
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
@@ -37,18 +37,19 @@ struct ContactsView: View {
                             onOpenChat(contact.id)
                         } label: {
                             HStack(spacing: 10) {
-                                AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 32)
-                                VStack(alignment: .leading, spacing: 1) {
+                                AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 40)
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(contact.displayName)
-                                        .font(.system(size: 13))
+                                        .font(Theme.bodyMedium)
                                         .lineLimit(1)
                                     Text("@\(contact.username)")
-                                        .font(.caption)
+                                        .font(Theme.secondary)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer()
                             }
+                            .padding(.vertical, 8)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -89,33 +90,37 @@ struct ContactsView: View {
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "person.badge.plus")
-                .font(.system(size: 12))
+                .font(.system(size: 13))
                 .foregroundStyle(.secondary)
             TextField("搜索用户名", text: $query)
                 .textFieldStyle(.plain)
+                .font(Theme.body)
                 .focused($searchFocused)
             if searching {
                 ProgressView().controlSize(.mini)
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.vertical, 7)
+        .background(Theme.fillSubtle, in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .strokeBorder(searchFocused ? Color.accentColor : .clear, lineWidth: 1.5)
+        )
         .padding(.horizontal, 12)
-        .padding(.top, 8)
         .padding(.bottom, 8)
     }
 
     @ViewBuilder
     private func resultRow(_ user: UserPublic) -> some View {
         HStack(spacing: 10) {
-            AvatarView(name: user.displayName, id: user.id, online: user.online, size: 32)
-            VStack(alignment: .leading, spacing: 1) {
+            AvatarView(name: user.displayName, id: user.id, online: user.online, size: 40)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(user.displayName)
-                    .font(.system(size: 13))
+                    .font(Theme.bodyMedium)
                     .lineLimit(1)
                 Text("@\(user.username)")
-                    .font(.caption)
+                    .font(Theme.secondary)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -133,6 +138,7 @@ struct ContactsView: View {
                 .disabled(pendingAdd == user.id)
             }
         }
+        .padding(.vertical, 8)
     }
 
     private func isContact(_ id: String) -> Bool {

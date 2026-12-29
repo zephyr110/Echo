@@ -38,9 +38,9 @@ struct ProfileView: View {
             AvatarView(name: user?.displayName ?? "", id: user?.id ?? "", online: user?.online, size: 64)
             VStack(spacing: 3) {
                 Text(user?.displayName ?? "")
-                    .font(.title3.weight(.semibold))
+                    .font(Theme.heading)
                 Text("@\(user?.username ?? "")")
-                    .font(.callout)
+                    .font(Theme.secondary)
                     .foregroundStyle(.secondary)
             }
             if isSelf {
@@ -71,11 +71,13 @@ struct ProfileView: View {
         VStack(spacing: 10) {
             TextField("显示名称", text: $displayName)
                 .textFieldStyle(.roundedBorder)
+                .onSubmit { save() }
             TextField("签名", text: $signature)
                 .textFieldStyle(.roundedBorder)
+                .onSubmit { save() }
             if let errorText {
                 Text(errorText)
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -84,9 +86,13 @@ struct ProfileView: View {
                     .buttonStyle(.bordered)
                     .tint(.red)
                 Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
                 Button(saving ? "保存中…" : "保存") { save() }
                     .buttonStyle(.borderedProminent)
                     .disabled(saving || !isDirty)
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -95,19 +101,10 @@ struct ProfileView: View {
         VStack(spacing: 10) {
             if let signature = user?.signature, !signature.isEmpty {
                 Text(signature)
-                    .font(.callout)
+                    .font(Theme.secondary)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-            HStack(spacing: 6) {
-                Image(systemName: "lock.fill")
-                Text("消息已端到端加密")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.05), in: Capsule())
 
             safetySection
 
@@ -119,6 +116,7 @@ struct ProfileView: View {
                 Spacer()
                 Button("关闭") { dismiss() }
                     .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(.top, 4)
         }
@@ -128,16 +126,16 @@ struct ProfileView: View {
     private var safetySection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("安全码")
-                .font(.caption.weight(.semibold))
+                .font(Theme.captionSemibold)
                 .foregroundStyle(.secondary)
             if let safetyNumber {
                 Text(Self.grouped(safetyNumber))
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(Theme.mono)
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity)
                     .padding(8)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Theme.fillMuted, in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
                     .accessibilityLabel("安全码 \(safetyNumber)")
                 Button(copiedSafetyNumber ? "已复制" : "复制安全码") {
                     NSPasteboard.general.clearContents()
@@ -148,12 +146,12 @@ struct ProfileView: View {
                 .controlSize(.small)
             } else {
                 Text(safetyError ?? "发送一条消息后可查看安全码")
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.secondary)
             }
             Text("与对方当面或通过其他可信渠道核对，一致则未被中间人攻击。")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .font(Theme.caption)
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
