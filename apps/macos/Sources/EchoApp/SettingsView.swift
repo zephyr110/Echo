@@ -74,6 +74,7 @@ struct SettingsView: View {
             Section("关于") {
                 LabeledContent("版本", value: Self.version)
                 LabeledContent("协议", value: "Echo 协议 v\(EchoProtocol.version)")
+                LabeledContent("开源许可", value: "MIT")
                 Text("消息与文件在离开本机前加密（Olm / vodozemac + AES-256-GCM），服务器只保存密文。")
                     .font(.caption)
                     .foregroundStyle(.secondary)

@@ -76,3 +76,7 @@ scripts/              XCFramework and Echo.app / Echo.dmg packaging
 - Single-device identity: no multi-device sync, key backup, or recovery; old sessions cannot be recovered after a reinstall or device change.
 - 1:1 conversations only; ad-hoc signing with no Developer ID or notarization.
 - Single-node SQLite server without TLS termination; remote deployments need an HTTPS/WSS reverse proxy and rate limiting at the proxy layer.
+
+## License
+
+[MIT](LICENSE) © 2026 Zephyr
