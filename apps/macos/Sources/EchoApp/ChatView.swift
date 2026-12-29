@@ -196,6 +196,14 @@ struct MessageListView: View {
     let messages: [StoredMessage]
     let isTyping: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isNearBottom = true
+    @State private var newBelowCount = 0
+    @State private var trackedPeerId = ""
+
+    /// 距底 120pt 内视为「贴底」：贴底时新消息自动滚入视野，否则只累计「N 条新消息」浮钮
+    private static let nearBottomThreshold: CGFloat = 120
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -229,12 +237,82 @@ struct MessageListView: View {
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .onAppear { scrollToBottom(proxy, animated: false) }
-            .onChange(of: messages.count) { _, _ in scrollToBottom(proxy, animated: true) }
-            .onChange(of: peerId) { _, _ in scrollToBottom(proxy, animated: false) }
-            .onChange(of: isTyping) { _, typing in
-                if typing { scrollToBottom(proxy, animated: true) }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY <= Self.nearBottomThreshold
+            } action: { _, nearBottom in
+                isNearBottom = nearBottom
+                if nearBottom { newBelowCount = 0 }
             }
+            .onAppear {
+                trackedPeerId = peerId
+                isNearBottom = true
+                newBelowCount = 0
+                scrollToBottom(proxy, animated: false)
+            }
+            .onChange(of: messages.count) { oldCount, newCount in
+                handleMessagesChange(from: oldCount, to: newCount, proxy: proxy)
+            }
+            .onChange(of: peerId) { _, newPeer in
+                trackedPeerId = newPeer
+                isNearBottom = true
+                newBelowCount = 0
+                scrollToBottom(proxy, animated: false)
+            }
+            .onChange(of: isTyping) { _, typing in
+                // 用户翻看历史时不因对方输入而抢滚动位置
+                if typing && isNearBottom { scrollToBottom(proxy, animated: !reduceMotion) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                newMessagesButton(proxy)
+            }
+        }
+    }
+
+    private func handleMessagesChange(from oldCount: Int, to newCount: Int, proxy: ScrollViewProxy) {
+        guard trackedPeerId == peerId else { return }
+        // 自己发出的消息总要出现在视野里；别人的消息只在贴底时自动滚动
+        if isNearBottom || messages.last?.direction == .outgoing {
+            newBelowCount = 0
+            scrollToBottom(proxy, animated: !reduceMotion)
+        } else if newCount > oldCount {
+            let delta = newCount - oldCount
+            if reduceMotion {
+                newBelowCount += delta
+            } else {
+                withAnimation(.easeOut(duration: 0.18)) { newBelowCount += delta }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func newMessagesButton(_ proxy: ScrollViewProxy) -> some View {
+        if newBelowCount > 0 {
+            Button {
+                if reduceMotion {
+                    newBelowCount = 0
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) { newBelowCount = 0 }
+                }
+                scrollToBottom(proxy, animated: !reduceMotion)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("\(newBelowCount) 条新消息")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.25)))
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 16)
+            .padding(.bottom, 14)
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            .accessibilityLabel("\(newBelowCount) 条新消息，跳到最新")
         }
     }
 
@@ -352,8 +430,8 @@ struct MessageBubble: View {
                     .contextMenu { bubbleMenu }
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(isOutgoing ? "我" : "对方")：\(message.payload.text ?? message.payload.preview)")
-                if isLastInGroup && isOutgoing {
-                    statusRow
+                if isLastInGroup {
+                    metaRow
                 }
             }
             if !isOutgoing { Spacer(minLength: 80) }
@@ -404,16 +482,38 @@ struct MessageBubble: View {
             : AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
     }
 
+    private var isOffline: Bool {
+        engine.phase == .reconnecting || engine.phase == .connecting
+    }
+
+    /// 组末气泡下方：发送状态 + 时间（11pt secondary）
+    private var metaRow: some View {
+        HStack(spacing: 5) {
+            if isOutgoing { statusRow }
+            Text(Theme.time(message.createdAt))
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .help(Theme.date(message.createdAt).formatted(date: .abbreviated, time: .standard))
+        }
+    }
+
     @ViewBuilder
     private var statusRow: some View {
         switch message.status {
         case .pending:
             HStack(spacing: 4) {
-                ProgressView().controlSize(.mini)
-                Text("发送中…")
+                if isOffline {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 10, weight: .semibold))
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+                Text(isOffline ? "等待连接后发送…" : "发送中…")
+                    .font(.system(size: 11))
             }
-            .font(.system(size: 11))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(isOffline ? Color.orange : Color.secondary)
+            .help(isOffline ? "网络恢复后自动重发" : "正在发送")
         case .failed:
             Button(action: onRetry) {
                 Label("发送失败，点按重试", systemImage: "exclamationmark.circle.fill")
@@ -425,7 +525,7 @@ struct MessageBubble: View {
         case .sent:
             Text(message.readAt != nil ? "已读" : "已送达")
                 .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         case .received:
             EmptyView()
         }

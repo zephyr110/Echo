@@ -29,6 +29,8 @@ struct EchoApp: App {
 }
 
 struct EchoCommands: Commands {
+    @AppStorage("appearance") private var appearance = "system"
+
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("新建会话") {
@@ -63,6 +65,14 @@ struct EchoCommands: Commands {
                 NotificationCenter.default.post(name: .echoFocusSearch, object: nil)
             }
             .keyboardShortcut("f", modifiers: .command)
+
+            Divider()
+
+            Picker("外观", selection: $appearance) {
+                Text("跟随系统").tag("system")
+                Text("浅色").tag("light")
+                Text("深色").tag("dark")
+            }
         }
     }
 }

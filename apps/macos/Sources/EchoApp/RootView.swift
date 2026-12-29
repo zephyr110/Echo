@@ -89,16 +89,67 @@ struct MainView: View {
             SidebarView(engine: engine)
                 .navigationSplitViewColumnWidth(min: 260, ideal: 280, max: 320)
         } detail: {
-            if let peerId = engine.activePeerID {
-                ChatView(engine: engine, peerId: peerId)
-            } else {
-                ContentUnavailableView {
-                    Label("选择会话", systemImage: "bubble.left.and.bubble.right")
-                } description: {
-                    Text("从左侧选择一个会话，或按 ⌘N 新建会话，开始端到端加密聊天。")
+            VStack(spacing: 0) {
+                if engine.phase == .reconnecting || engine.phase == .connecting {
+                    ConnectionBanner(engine: engine)
+                }
+                if let peerId = engine.activePeerID {
+                    ChatView(engine: engine, peerId: peerId)
+                } else {
+                    ContentUnavailableView {
+                        Label("选择会话", systemImage: "bubble.left.and.bubble.right")
+                    } description: {
+                        Text("从左侧选择一个会话，或按 ⌘N 新建会话，开始端到端加密聊天。")
+                    }
                 }
             }
         }
         .navigationSplitViewStyle(.balanced)
+    }
+}
+
+/// 顶部连接状态条：断线 / 重连中提示，离线期间发送的消息会自动排队
+private struct ConnectionBanner: View {
+    let engine: ChatEngine
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if engine.phase == .connecting {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "wifi.exclamationmark")
+                    .foregroundStyle(.orange)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                if engine.phase == .reconnecting, let error = engine.lastError {
+                    Text(error)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if engine.phase == .reconnecting {
+                Button("立即重试") {
+                    Task { await engine.retryConnection() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(engine.phase == .connecting ? 0.08 : 0.12))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isStaticText)
+    }
+
+    private var title: String {
+        engine.phase == .connecting ? "正在连接服务器…" : "连接已断开，正在重新连接…"
     }
 }

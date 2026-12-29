@@ -10,6 +10,7 @@ struct ComposerView: View {
     @State private var editorHeight: CGFloat = 34
     @State private var sending = false
     @State private var errorText: String?
+    @State private var showEmojiPicker = false
     @State private var typingTask: Task<Void, Never>?
     @State private var draftTask: Task<Void, Never>?
     /// 正在回填草稿时吞掉一次 onChange(of: text)，不触发输入中提示与再次保存
@@ -35,6 +36,31 @@ struct ComposerView: View {
                 .buttonStyle(.plain)
                 .help("发送图片或文件")
                 .accessibilityLabel("添加附件")
+
+                Button {
+                    showEmojiPicker.toggle()
+                } label: {
+                    Image(systemName: "face.smiling")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("表情")
+                .accessibilityLabel("插入表情")
+                .popover(isPresented: $showEmojiPicker, arrowEdge: .bottom) {
+                    EmojiPickerView(
+                        onPick: { emoji in
+                            showEmojiPicker = false
+                            insertEmoji(emoji)
+                        },
+                        onMore: {
+                            showEmojiPicker = false
+                            openSystemEmojiPalette()
+                        }
+                    )
+                }
 
                 ZStack(alignment: .topLeading) {
                     GrowingTextView(text: $text, height: $editorHeight, onSend: send)
@@ -133,6 +159,17 @@ struct ComposerView: View {
         }
     }
 
+    private func insertEmoji(_ emoji: String) {
+        text += emoji
+    }
+
+    /// 系统字符查看器：选中表情后插入到当前输入框
+    private func openSystemEmojiPalette() {
+        DispatchQueue.main.async {
+            NSApp.orderFrontCharacterPalette(nil)
+        }
+    }
+
     private func pickAttachments() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
@@ -194,6 +231,55 @@ struct ComposerView: View {
 
     private func sendTyping(_ active: Bool) {
         engine.setTyping(active, to: peerId)
+    }
+}
+
+/// 常用表情面板：点按插入到输入框；「更多表情…」打开系统字符查看器
+private struct EmojiPickerView: View {
+    let onPick: (String) -> Void
+    let onMore: () -> Void
+
+    private static let emojis: [String] = [
+        "😀", "😄", "😂", "🤣", "😊", "😍", "🥰", "😘",
+        "😎", "🤔", "🤨", "😅", "😉", "😴", "😭", "😢",
+        "😡", "🥳", "🤯", "😳", "🫡", "🤗", "🙃", "😇",
+        "👍", "👎", "👌", "👏", "🙏", "💪", "🤝", "✌️",
+        "❤️", "🧡", "💛", "💚", "💙", "💜", "🔥", "✨",
+        "🎉", "🎂", "☕️", "🍺", "🌹", "✅", "❌", "⚡️",
+    ]
+
+    private let columns = Array(repeating: GridItem(.fixed(30), spacing: 4), count: 8)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("常用表情")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(Self.emojis, id: \.self) { emoji in
+                    Button {
+                        onPick(emoji)
+                    } label: {
+                        Text(emoji)
+                            .font(.system(size: 20))
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("表情 \(emoji)")
+                }
+            }
+            Divider()
+            Button(action: onMore) {
+                Label("更多表情…", systemImage: "face.smiling")
+                    .font(.system(size: 12))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            .accessibilityLabel("更多表情，打开系统字符查看器")
+        }
+        .padding(12)
+        .frame(width: 292)
     }
 }
 

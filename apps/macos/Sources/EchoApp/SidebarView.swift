@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import Combine
 import EchoKit
 
@@ -18,11 +19,13 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 struct SidebarView: View {
     let engine: ChatEngine
 
+    @Environment(\.openSettings) private var openSettings
     @State private var tab: SidebarTab = .chats
     @State private var searchText = ""
     @State private var messageResults: [StoredMessage] = []
     @State private var showNewChat = false
     @State private var showProfile = false
+    @State private var showLogoutConfirm = false
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -171,7 +174,8 @@ struct SidebarView: View {
         ConversationRow(
             summary: summary,
             peer: peer(for: summary.peerId),
-            isTyping: engine.typingPeers.contains(summary.peerId)
+            isTyping: engine.typingPeers.contains(summary.peerId),
+            draft: engine.drafts[summary.peerId]
         )
         .tag(summary.peerId)
     }
@@ -211,34 +215,63 @@ struct SidebarView: View {
     }
 
     private var userFooter: some View {
-        Button {
-            showProfile = true
-        } label: {
-            HStack(spacing: 10) {
-                AvatarView(name: engine.me?.displayName ?? "", id: engine.me?.id ?? "", size: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(engine.me?.displayName ?? "未登录")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .lineLimit(1)
-                    Text(connectionLabel)
-                        .font(.caption2)
-                        .foregroundStyle(engine.phase == .reconnecting ? Color.orange : Color.secondary)
-                        .lineLimit(1)
+        HStack(spacing: 10) {
+            Button {
+                showProfile = true
+            } label: {
+                HStack(spacing: 10) {
+                    AvatarView(name: engine.me?.displayName ?? "", id: engine.me?.id ?? "", size: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(engine.me?.displayName ?? "未登录")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                        Text(connectionLabel)
+                            .font(.caption2)
+                            .foregroundStyle(engine.phase == .reconnecting ? Color.orange : Color.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "ellipsis.circle")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help("账户与资料")
+            .accessibilityLabel("账户 \(engine.me?.displayName ?? "")，\(connectionLabel)")
+
+            Menu {
+                Button("编辑资料…") { showProfile = true }
+                Button("设置…") {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openSettings()
+                }
+                Divider()
+                Button("退出登录…", role: .destructive) { showLogoutConfirm = true }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("更多")
+            .accessibilityLabel("更多操作")
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
-        .help("账户与资料")
-        .accessibilityLabel("账户 \(engine.me?.displayName ?? "")，\(connectionLabel)")
+        .confirmationDialog("退出当前账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) {
+                Task { await AppModel.shared.logout() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本机的消息与本地缓存将被清除；加密身份保留在本机，重新登录后安全码不变。")
+        }
     }
 
     private var connectionLabel: String {
@@ -255,6 +288,7 @@ private struct ConversationRow: View {
     let summary: ConversationSummary
     let peer: UserPublic?
     let isTyping: Bool
+    let draft: String?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -295,6 +329,9 @@ private struct ConversationRow: View {
 
     private var previewText: String {
         if isTyping { return "正在输入…" }
+        if let draft, !draft.isEmpty {
+            return "草稿：" + draft.replacingOccurrences(of: "\n", with: " ")
+        }
         guard let last = summary.lastMessage else { return "暂无消息" }
         let prefix = last.direction == .outgoing ? "我：" : ""
         return prefix + last.payload.preview

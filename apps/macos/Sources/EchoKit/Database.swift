@@ -585,6 +585,22 @@ public final class EchoDB: @unchecked Sendable {
         return result
     }
 
+    /// 待发送的出站消息（含断线排队与崩溃残留），重连后按写入顺序重发
+    public func pendingOutgoingMessages() throws -> [StoredMessage] {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("""
+        SELECT \(Self.messageColumns) FROM messages
+        WHERE direction = 'out' AND status = 'pending' ORDER BY created_at ASC, local_id ASC
+        """)
+        defer { sqlite3_finalize(statement) }
+        var result: [StoredMessage] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            result.append(messageFromRow(statement))
+        }
+        return result
+    }
+
     /// 在解密后的文本与文件名里做大小写不敏感匹配，按时间倒序返回。
     public func searchMessages(query: String, limit: Int = 50) throws -> [StoredMessage] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -764,6 +780,23 @@ public final class EchoDB: @unchecked Sendable {
         bindText(statement, 1, peerId)
         guard sqlite3_step(statement) == SQLITE_ROW, let blob = columnBlob(statement, 0) else { return nil }
         return String(data: try decrypt(blob), encoding: .utf8)
+    }
+
+    /// 全部草稿（peer_id → 明文），解密失败的坏行跳过
+    public func allDrafts() throws -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("SELECT peer_id, text_enc FROM drafts")
+        defer { sqlite3_finalize(statement) }
+        var result: [String: String] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let peerId = columnText(statement, 0),
+                  let blob = columnBlob(statement, 1),
+                  let data = try? decrypt(blob),
+                  let text = String(data: data, encoding: .utf8) else { continue }
+            result[peerId] = text
+        }
+        return result
     }
 
     public func setDraft(peerId: String, text: String?) throws {

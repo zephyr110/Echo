@@ -113,10 +113,45 @@ final class DatabaseTests: XCTestCase {
         try db.setSetting("theme", "light")
         XCTAssertEqual(try db.setting("theme"), "light")
         XCTAssertNil(try db.draft(peerId: "u1"))
+        XCTAssertTrue(try db.allDrafts().isEmpty)
         try db.setDraft(peerId: "u1", text: "写了一半")
         XCTAssertEqual(try db.draft(peerId: "u1"), "写了一半")
+        XCTAssertEqual(try db.allDrafts(), ["u1": "写了一半"])
+        try db.setDraft(peerId: "u2", text: "另一条草稿")
+        XCTAssertEqual(try db.allDrafts(), ["u1": "写了一半", "u2": "另一条草稿"])
         try db.setDraft(peerId: "u1", text: nil)
         XCTAssertNil(try db.draft(peerId: "u1"))
+        XCTAssertEqual(try db.allDrafts(), ["u2": "另一条草稿"])
+        db.close()
+    }
+
+    func testPendingOutgoingMessagesOrderedByWrite() throws {
+        let dir = try makeTempDir("db")
+        let db = try openDB(dir)
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "p2", peerId: "bob", direction: .outgoing,
+            payload: .makeText("second"), status: .pending, createdAt: 20
+        ))
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "p1", peerId: "bob", direction: .outgoing,
+            payload: .makeText("first"), status: .pending, createdAt: 10
+        ))
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "s1", serverId: 1, peerId: "bob", direction: .outgoing,
+            payload: .makeText("sent"), status: .sent, createdAt: 5
+        ))
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "f1", peerId: "bob", direction: .outgoing,
+            payload: .makeText("failed"), status: .failed, createdAt: 1
+        ))
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "in1", serverId: 2, peerId: "bob", direction: .incoming,
+            payload: .makeText("incoming"), status: .received, createdAt: 2
+        ))
+
+        XCTAssertEqual(try db.pendingOutgoingMessages().map(\.clientMsgId), ["p1", "p2"])
+        try db.updateMessage(clientMsgId: "p1", status: .sent, serverId: 9, createdAt: 30)
+        XCTAssertEqual(try db.pendingOutgoingMessages().map(\.clientMsgId), ["p2"])
         db.close()
     }
 
