@@ -9,6 +9,8 @@ struct MessageBubble: View {
     let isLastInGroup: Bool
     let onRetry: () -> Void
 
+    @State private var showForward = false
+
     private var isOutgoing: Bool { message.direction == .outgoing }
     private var isGroup: Bool { EchoProtocol.isGroupID(message.peerId) }
     /// 群聊里 incoming 的真实发送者；私聊即会话对方
@@ -53,6 +55,9 @@ struct MessageBubble: View {
             }
             if isOutgoing { avatar } else { Spacer(minLength: 40) }
         }
+        .sheet(isPresented: $showForward) {
+            ForwardSheet(engine: engine, message: message)
+        }
     }
 
     /// 组首在气泡外侧显示头像（32pt），组内其余行留同宽空槽保持气泡对齐
@@ -87,6 +92,21 @@ struct MessageBubble: View {
             } label: {
                 Label("复制文本", systemImage: "doc.on.doc")
             }
+        }
+        let favorited = engine.isFavorited(message.clientMsgId)
+        Button {
+            if favorited {
+                engine.unfavorite(clientMsgId: message.clientMsgId)
+            } else {
+                engine.favorite(message)
+            }
+        } label: {
+            Label(favorited ? "取消收藏" : "收藏", systemImage: favorited ? "star.slash" : "star")
+        }
+        Button {
+            showForward = true
+        } label: {
+            Label("转发…", systemImage: "arrowshape.turn.up.right")
         }
     }
 

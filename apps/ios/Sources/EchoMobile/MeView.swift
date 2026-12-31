@@ -1,12 +1,6 @@
 import SwiftUI
 import EchoKit
 
-/// 「更多」页内可压栈的子页
-enum MeRoute: Hashable {
-    case blocked
-    case about
-}
-
 /// 「更多」页：资料封面卡 + 快捷方式磁贴 + 轻工具设置列表（参考深色卡片设计）
 struct MeView: View {
     let engine: ChatEngine
@@ -23,6 +17,8 @@ struct MeView: View {
     @State private var showMyCard = false
     @State private var showBlocked = false
     @State private var showAbout = false
+    @State private var showFavorites = false
+    @State private var showPhotos = false
     @State private var didApplyDebugHook = false
 
     private var model: AppModel { AppModel.shared }
@@ -97,13 +93,31 @@ struct MeView: View {
                     }
                 }
 
-                NavigationLink(value: MeRoute.blocked) {
-                    SettingsRow(
-                        icon: "hand.raised.fill",
-                        tint: .red,
-                        title: "屏蔽名单",
-                        value: blockedCount == 0 ? "无" : "\(blockedCount) 人"
-                    )
+                SettingsLinkRow(
+                    icon: "star.fill",
+                    tint: .yellow,
+                    title: "收藏",
+                    value: favoritesCount == 0 ? "无" : "\(favoritesCount) 条"
+                ) {
+                    showFavorites = true
+                }
+
+                SettingsLinkRow(
+                    icon: "photo.on.rectangle.angled",
+                    tint: .pink,
+                    title: "相册",
+                    value: photoCount == 0 ? "无" : "\(photoCount) 张"
+                ) {
+                    showPhotos = true
+                }
+
+                SettingsLinkRow(
+                    icon: "hand.raised.fill",
+                    tint: .red,
+                    title: "屏蔽名单",
+                    value: blockedCount == 0 ? "无" : "\(blockedCount) 人"
+                ) {
+                    showBlocked = true
                 }
 
                 SettingsRow(
@@ -113,8 +127,8 @@ struct MeView: View {
                     value: model.serverURLString
                 )
 
-                NavigationLink(value: MeRoute.about) {
-                    SettingsRow(icon: "info.circle.fill", tint: .gray, title: "关于", value: "v\(Self.version)")
+                SettingsLinkRow(icon: "info.circle.fill", tint: .gray, title: "关于", value: "v\(Self.version)") {
+                    showAbout = true
                 }
             } header: {
                 Text("轻工具").cardEdgeAligned()
@@ -151,14 +165,6 @@ struct MeView: View {
                 .accessibilityLabel("更多操作")
             }
         }
-        .navigationDestination(for: MeRoute.self) { route in
-            switch route {
-            case .blocked:
-                BlockedListView(engine: engine)
-            case .about:
-                AboutView()
-            }
-        }
         .navigationDestination(isPresented: $showProfileEdit) {
             ProfileEditView(engine: engine)
         }
@@ -167,6 +173,12 @@ struct MeView: View {
         }
         .navigationDestination(isPresented: $showAbout) {
             AboutView()
+        }
+        .navigationDestination(isPresented: $showFavorites) {
+            FavoritesView(engine: engine, openChat: openChat)
+        }
+        .navigationDestination(isPresented: $showPhotos) {
+            PhotosView(engine: engine)
         }
         .sheet(isPresented: $showAddFriend) {
             AddFriendSheet(engine: engine)
@@ -196,11 +208,23 @@ struct MeView: View {
             if DebugHooks.openNewChat { showNewChat = true }
             if DebugHooks.openBlocked { showBlocked = true }
             if DebugHooks.openAbout { showAbout = true }
+            if DebugHooks.openFavorites { showFavorites = true }
+            if DebugHooks.openPhotos { showPhotos = true }
         }
     }
 
     private var blockedCount: Int {
         engine.blockedUserIds.count
+    }
+
+    private var favoritesCount: Int {
+        engine.favorites.count
+    }
+
+    private var photoCount: Int {
+        engine.messagesByPeer.values.reduce(0) { total, messages in
+            total + messages.filter { $0.payload.kind == "image" && $0.payload.file != nil }.count
+        }
     }
 
     private var appearanceLabel: String {
@@ -297,6 +321,28 @@ private struct SettingsRow: View {
                     .truncationMode(.middle)
             }
         }
+    }
+}
+
+/// 可点按进入子页的设置行（带 chevron）；主栈是 [String] path，不能用 NavigationLink(value:) 压入别的类型
+private struct SettingsLinkRow: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    var value: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                SettingsRow(icon: icon, tint: tint, title: title, value: value)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

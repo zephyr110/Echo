@@ -173,6 +173,7 @@ struct ContactProfileView: View {
     @State private var actionError: String?
     @State private var copied = false
     @State private var showRemarkEditor = false
+    @State private var showTagEditor = false
 
     private var user: UserPublic {
         engine.contacts.first { $0.id == contact.id } ?? contact
@@ -236,8 +237,35 @@ struct ContactProfileView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+
+                    Button {
+                        showTagEditor = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("标签")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            let tags = engine.contactTags[user.id] ?? []
+                            if tags.isEmpty {
+                                Text("未设置")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                HStack(spacing: 4) {
+                                    ForEach(tags.prefix(2), id: \.self) { TagChip(text: $0) }
+                                    if tags.count > 2 {
+                                        TagChip(text: "+\(tags.count - 2)")
+                                    }
+                                }
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 } footer: {
-                    Text("备注名只保存在本机，仅自己可见。").cardEdgeAligned()
+                    Text("备注名与标签只保存在本机，仅自己可见。").cardEdgeAligned()
                 }
 
                 Section {
@@ -287,12 +315,19 @@ struct ContactProfileView: View {
             }
             .onAppear { loadSafetyNumber() }
             .task {
-                guard DebugHooks.openRemarkEditor else { return }
-                try? await Task.sleep(nanoseconds: 600_000_000)
-                showRemarkEditor = true
+                if DebugHooks.openRemarkEditor {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    showRemarkEditor = true
+                } else if DebugHooks.openTagEditor {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    showTagEditor = true
+                }
             }
             .sheet(isPresented: $showRemarkEditor) {
                 RemarkEditSheet(engine: engine, contact: user)
+            }
+            .sheet(isPresented: $showTagEditor) {
+                TagEditSheet(engine: engine, contact: user)
             }
         }
     }

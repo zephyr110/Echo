@@ -67,6 +67,8 @@ struct MainView: View {
             if let peer = DebugHooks.remarkPeer, let text = DebugHooks.remarkText {
                 engine.setContactRemark(text, for: peer)
             }
+            for peer in DebugHooks.pinPeers { engine.setPinned(true, for: peer) }
+            for peer in DebugHooks.mutePeers { engine.setMuted(true, for: peer) }
         }
         .onChange(of: model.pendingPeerId, initial: true) { _, peerId in
             guard let peerId else { return }

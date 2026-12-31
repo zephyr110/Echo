@@ -91,6 +91,8 @@ final class AppModel {
     }
 
     private func presentIncoming(_ message: StoredMessage) {
+        // 免打扰会话只落库不弹通知
+        if engine?.isMuted(message.peerId) == true { return }
         let name: String
         if EchoProtocol.isGroupID(message.peerId) {
             // 群消息标题带「群名 · 发送者」，群还没同步到本地时退回通用称呼

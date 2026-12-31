@@ -8,6 +8,7 @@ struct ChatView: View {
     @State private var showInfo = false
     @State private var errorText: String?
     @State private var didAutoSend = false
+    @State private var forwardPreviewTarget: StoredMessage?
     @State private var isVisible = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
@@ -127,6 +128,9 @@ struct ChatView: View {
                 }
             }
         }
+        .sheet(item: $forwardPreviewTarget) { message in
+            ForwardSheet(engine: engine, message: message)
+        }
         .onChange(of: engine.groups) { _, _ in
             // 退群或被移出后本地群已清掉：自动退回上一页，避免停在已不存在的群会话
             if isGroup, group == nil { dismiss() }
@@ -159,6 +163,10 @@ struct ChatView: View {
             if !didAutoSend, let text = DebugHooks.autoSendText {
                 didAutoSend = true
                 _ = try? await engine.sendText(text, to: peerId)
+            }
+            if DebugHooks.openForward, let last = messages.last {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                forwardPreviewTarget = last
             }
         }
     }

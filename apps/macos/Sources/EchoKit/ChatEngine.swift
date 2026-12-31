@@ -82,6 +82,13 @@ public final class ChatEngine {
     public private(set) var drafts: [String: String] = [:]
     /// peerId → 本地备注名（只存本机，不上传服务器）
     public private(set) var contactRemarks: [String: String] = [:]
+    /// 置顶 / 免打扰会话（只存本机）
+    public private(set) var pinnedPeerIds: Set<String> = []
+    public private(set) var mutedPeerIds: Set<String> = []
+    /// 联系人标签（只存本机）：user_id → 标签数组
+    public private(set) var contactTags: [String: [String]] = [:]
+    /// 收藏的消息快照（新的在前）
+    public private(set) var favorites: [FavoriteItem] = []
     public private(set) var lastError: String?
     public var activePeerID: String?
     /// 入站新消息落库后回调（本地通知用）
@@ -205,6 +212,10 @@ public final class ChatEngine {
         blockedUserIds = []
         drafts = [:]
         contactRemarks = [:]
+        pinnedPeerIds = []
+        mutedPeerIds = []
+        contactTags = [:]
+        favorites = []
         clearAttachmentCache()
         activePeerID = nil
         lastError = nil
@@ -256,6 +267,11 @@ public final class ChatEngine {
                 identityWarnings = [:]
                 blockedUserIds = []
                 drafts = [:]
+                contactRemarks = [:]
+                pinnedPeerIds = []
+                mutedPeerIds = []
+                contactTags = [:]
+                favorites = []
                 messagesByPeer = [:]
                 conversations = []
                 groups = []
@@ -895,6 +911,67 @@ public final class ChatEngine {
         (try? db.searchMessages(query: query)) ?? []
     }
 
+    // MARK: - 置顶 / 免打扰 / 标签 / 收藏（只存本机）
+
+    public func isPinned(_ peerId: String) -> Bool { pinnedPeerIds.contains(peerId) }
+    public func isMuted(_ peerId: String) -> Bool { mutedPeerIds.contains(peerId) }
+
+    public func setPinned(_ pinned: Bool, for peerId: String) {
+        try? db.setPinned(peerId: peerId, pinned)
+        refreshFromDB()
+    }
+
+    public func setMuted(_ muted: Bool, for peerId: String) {
+        try? db.setMuted(peerId: peerId, muted)
+        refreshFromDB()
+    }
+
+    /// 标签 → 人数（只统计仍是联系人的用户），按名称排序
+    public var tagCounts: [(name: String, count: Int)] {
+        let contactIds = Set(contacts.map(\.id))
+        var counts: [String: Int] = [:]
+        for (userId, tags) in contactTags where contactIds.contains(userId) {
+            for tag in tags { counts[tag, default: 0] += 1 }
+        }
+        return counts
+            .map { (name: $0.key, count: $0.value) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    public func setContactTags(_ tags: [String], for userId: String) {
+        let cleaned = tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        try? db.setContactTags(userId: userId, tags: cleaned)
+        refreshFromDB()
+    }
+
+    public func renameTag(_ old: String, to new: String) {
+        let cleaned = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != old else { return }
+        try? db.renameTag(from: old, to: cleaned)
+        refreshFromDB()
+    }
+
+    public func deleteTag(_ name: String) {
+        try? db.deleteTag(name)
+        refreshFromDB()
+    }
+
+    public func isFavorited(_ clientMsgId: String) -> Bool {
+        favorites.contains { $0.clientMsgId == clientMsgId }
+    }
+
+    public func favorite(_ message: StoredMessage) {
+        try? db.addFavorite(message)
+        favorites = (try? db.favorites()) ?? []
+    }
+
+    public func unfavorite(clientMsgId: String) {
+        try? db.removeFavorite(clientMsgId: clientMsgId)
+        favorites = (try? db.favorites()) ?? []
+    }
+
     // MARK: - 联系人 / 资料
 
     @discardableResult
@@ -1103,9 +1180,20 @@ public final class ChatEngine {
         for group in groups where !listed.contains(group.id) {
             summaries.append(ConversationSummary(peerId: group.id, lastMessage: nil, lastActivityAt: group.updatedAt, unreadCount: 0))
         }
-        conversations = summaries.sorted { $0.lastActivityAt > $1.lastActivityAt }
+        let prefs = (try? db.conversationPrefs()) ?? ConversationPrefs()
+        pinnedPeerIds = prefs.pinned
+        mutedPeerIds = prefs.muted
+        // 置顶会话固定在最前，两组内各自按最近活跃排序
+        conversations = summaries.sorted { lhs, rhs in
+            let lhsPinned = pinnedPeerIds.contains(lhs.peerId)
+            let rhsPinned = pinnedPeerIds.contains(rhs.peerId)
+            if lhsPinned != rhsPinned { return lhsPinned }
+            return lhs.lastActivityAt > rhs.lastActivityAt
+        }
         drafts = (try? db.allDrafts()) ?? [:]
         contactRemarks = (try? db.contactRemarks()) ?? [:]
+        contactTags = (try? db.contactTags()) ?? [:]
+        favorites = (try? db.favorites()) ?? []
         var peers = Set(conversations.map(\.peerId))
         peers.formUnion(messagesByPeer.keys)
         if let activePeerID { peers.insert(activePeerID) }

@@ -130,4 +130,94 @@ enum DebugHooks {
         false
         #endif
     }
+
+    /// 聊天页启动后自动进入「我的群聊」列表
+    static var openGroups: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenGroups")
+        #else
+        false
+        #endif
+    }
+
+    /// 启动时写入会话偏好（置顶/免打扰），用逗号分隔的 peer id，配合 uitestMutePeers
+    static var pinPeers: [String] {
+        #if DEBUG
+        (UserDefaults.standard.string(forKey: "uitestPinPeers") ?? "")
+            .split(separator: ",").map(String.init)
+        #else
+        []
+        #endif
+    }
+
+    static var mutePeers: [String] {
+        #if DEBUG
+        (UserDefaults.standard.string(forKey: "uitestMutePeers") ?? "")
+            .split(separator: ",").map(String.init)
+        #else
+        []
+        #endif
+    }
+
+    /// 「联系人」页启动后自动进入标签管理
+    static var openTagManager: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenTagManager")
+        #else
+        false
+        #endif
+    }
+
+    /// 「更多」页启动后自动进入 收藏 / 相册
+    static var openFavorites: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenFavorites")
+        #else
+        false
+        #endif
+    }
+
+    static var openPhotos: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenPhotos")
+        #else
+        false
+        #endif
+    }
+
+    /// 「联系人」页启动后自动进入某个标签的联系人列表
+    static var openTag: String? {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "uitestOpenTag")
+        #else
+        nil
+        #endif
+    }
+
+    /// 「标签」页启动后自动弹出新建标签
+    static var openNewTag: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenNewTag")
+        #else
+        false
+        #endif
+    }
+
+    /// 联系人资料页出现时自动弹出标签编辑
+    static var openTagEditor: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenTagEditor")
+        #else
+        false
+        #endif
+    }
+
+    /// 聊天页启动后自动对最后一条消息弹出转发面板
+    static var openForward: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenForward")
+        #else
+        false
+        #endif
+    }
 }

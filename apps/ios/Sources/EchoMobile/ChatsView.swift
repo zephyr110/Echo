@@ -11,6 +11,7 @@ struct ChatsView: View {
     @State private var showNewChat = false
     @State private var showAddFriend = false
     @State private var showCreateGroup = false
+    @State private var showGroups = false
     @State private var didApplyDebugHook = false
 
     var body: some View {
@@ -48,12 +49,25 @@ struct ChatsView: View {
                         }
                     }
                 } else {
-                    Section {
-                        ForEach(filteredConversations) { summary in
-                            conversationRow(summary)
+                    let pinned = filteredConversations.filter { engine.isPinned($0.peerId) }
+                    let recent = filteredConversations.filter { !engine.isPinned($0.peerId) }
+                    if !pinned.isEmpty {
+                        Section {
+                            ForEach(pinned) { summary in
+                                conversationRow(summary)
+                            }
+                        } header: {
+                            Text("置顶聊天").cardEdgeAligned()
                         }
-                    } header: {
-                        Text("最近聊天").cardEdgeAligned()
+                    }
+                    if !recent.isEmpty {
+                        Section {
+                            ForEach(recent) { summary in
+                                conversationRow(summary)
+                            }
+                        } header: {
+                            Text("最近聊天").cardEdgeAligned()
+                        }
                     }
                 }
             }
@@ -92,6 +106,11 @@ struct ChatsView: View {
                     } label: {
                         Label("添加好友", systemImage: "person.badge.plus")
                     }
+                    Button {
+                        showGroups = true
+                    } label: {
+                        Label("我的群聊", systemImage: "person.3.sequence")
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 15, weight: .semibold))
@@ -125,10 +144,17 @@ struct ChatsView: View {
                 openChat(group.id)
             }
         }
+        .navigationDestination(isPresented: $showGroups) {
+            GroupListView(engine: engine) { groupId in
+                showGroups = false
+                openChat(groupId)
+            }
+        }
         .onAppear {
-            guard !didApplyDebugHook, DebugHooks.openCreateGroup else { return }
+            guard !didApplyDebugHook else { return }
             didApplyDebugHook = true
-            showCreateGroup = true
+            if DebugHooks.openCreateGroup { showCreateGroup = true }
+            if DebugHooks.openGroups { showGroups = true }
         }
         .task(id: searchText) {
             let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -186,11 +212,34 @@ struct ChatsView: View {
                 isTyping: engine.typingPeers.contains(summary.peerId),
                 draft: engine.drafts[summary.peerId],
                 groupMembers: group?.members,
-                lastSenderName: lastSender
+                lastSenderName: lastSender,
+                pinned: engine.isPinned(summary.peerId),
+                muted: engine.isMuted(summary.peerId)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            let pinned = engine.isPinned(summary.peerId)
+            let muted = engine.isMuted(summary.peerId)
+            Button {
+                engine.setPinned(!pinned, for: summary.peerId)
+            } label: {
+                Label(pinned ? "取消置顶" : "置顶聊天", systemImage: pinned ? "pin.slash" : "pin")
+            }
+            Button {
+                engine.setMuted(!muted, for: summary.peerId)
+            } label: {
+                Label(muted ? "取消消息免打扰" : "消息免打扰", systemImage: muted ? "bell" : "bell.slash")
+            }
+            if summary.unreadCount > 0 {
+                Button {
+                    Task { await engine.markRead(peerId: summary.peerId) }
+                } label: {
+                    Label("标为已读", systemImage: "checkmark.circle")
+                }
+            }
+        }
     }
 
     /// 搜索结果里群消息带上发送者（「群名 · 发送者」），私聊不加
@@ -232,6 +281,8 @@ private struct ConversationRow: View {
     var groupMembers: [UserPublic]? = nil
     /// 群聊 incoming 最后一条的发送者名，预览带「某某：」前缀
     var lastSenderName: String? = nil
+    var pinned: Bool = false
+    var muted: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -247,6 +298,13 @@ private struct ConversationRow: View {
                         .font(summary.unreadCount > 0 ? Theme.rowTitle : Theme.body)
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    if pinned {
+                        Image(systemName: "pin.fill")
+                            .font(Theme.meta)
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(45))
+                            .accessibilityHidden(true)
+                    }
                     Text(timestamp)
                         .font(Theme.caption)
                         .monospacedDigit()
@@ -258,6 +316,12 @@ private struct ConversationRow: View {
                         .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    if muted {
+                        Image(systemName: "bell.slash.fill")
+                            .font(Theme.meta)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityLabel("消息免打扰")
+                    }
                     trailingStatus
                 }
             }

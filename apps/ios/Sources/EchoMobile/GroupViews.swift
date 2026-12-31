@@ -327,6 +327,23 @@ struct GroupProfileView: View {
             }
 
             Section {
+                Toggle(isOn: Binding(
+                    get: { engine.isPinned(groupId) },
+                    set: { engine.setPinned($0, for: groupId) }
+                )) {
+                    Label("置顶聊天", systemImage: "pin")
+                }
+                Toggle(isOn: Binding(
+                    get: { engine.isMuted(groupId) },
+                    set: { engine.setMuted($0, for: groupId) }
+                )) {
+                    Label("消息免打扰", systemImage: "bell.slash")
+                }
+            } footer: {
+                Text("置顶与免打扰只保存在本机。").cardEdgeAligned()
+            }
+
+            Section {
                 ForEach(group.members) { member in
                     memberRow(member, in: group)
                 }
