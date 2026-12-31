@@ -36,17 +36,25 @@ struct MessageBubble: View {
     private var avatar: some View {
         if isFirstInGroup {
             if isOutgoing {
-                AvatarView(name: meName, id: engine.me?.id ?? "", size: 32)
+                AvatarView(name: meName, id: engine.me?.id ?? "", avatar: engine.me?.avatar, size: 32)
             } else {
-                AvatarView(name: peerName, id: message.peerId, size: 32)
+                AvatarView(name: peerName, id: message.peerId, avatar: peerAvatar, size: 32)
             }
         } else {
             Color.clear.frame(width: 32, height: 32)
         }
     }
 
+    private var peer: UserPublic? {
+        engine.contacts.first { $0.id == message.peerId }
+    }
+
+    private var peerAvatar: String? {
+        peer?.avatar
+    }
+
     private var peerName: String {
-        engine.contacts.first { $0.id == message.peerId }?.displayName ?? String(message.peerId.prefix(8))
+        engine.displayName(for: message.peerId)
     }
 
     private var meName: String {

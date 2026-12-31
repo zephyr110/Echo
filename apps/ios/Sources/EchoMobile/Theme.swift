@@ -3,16 +3,24 @@ import EchoKit
 
 /// 与 macOS 端相同的配色/日期/气泡形状辅助；界面字体统一用系统动态字体
 enum Theme {
-    /// 用稳定哈希（FNV-1a）取头像渐变色，避免 Swift Hashable 每次启动变化
+    /// 用稳定哈希（FNV-1a）取头像色，避免 Swift Hashable 每次启动变化
     private static let avatarPalette: [Color] = [.blue, .indigo, .purple, .pink, .orange, .teal, .green, .red]
 
-    static func avatarGradient(seed: String) -> LinearGradient {
+    private static func avatarColorIndex(_ seed: String) -> Int {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in seed.utf8 {
             hash ^= UInt64(byte)
             hash &*= 0x0000_0100_0000_01b3
         }
-        let color = avatarPalette[Int(hash % UInt64(avatarPalette.count))]
+        return Int(hash % UInt64(avatarPalette.count))
+    }
+
+    static func avatarColor(seed: String) -> Color {
+        avatarPalette[avatarColorIndex(seed)]
+    }
+
+    static func avatarGradient(seed: String) -> LinearGradient {
+        let color = avatarColor(seed: seed)
         return LinearGradient(
             colors: [color.opacity(0.95), color.opacity(0.65)],
             startPoint: .topLeading,

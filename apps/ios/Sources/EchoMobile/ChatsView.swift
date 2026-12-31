@@ -3,67 +3,97 @@ import EchoKit
 
 struct ChatsView: View {
     let engine: ChatEngine
+    var openMe: () -> Void = {}
     var openChat: (String) -> Void
 
     @State private var searchText = ""
     @State private var messageResults: [StoredMessage] = []
     @State private var showNewChat = false
+    @State private var showAddFriend = false
 
     var body: some View {
-        List {
-            if isSearching {
-                if !filteredConversations.isEmpty {
-                    Section("会话") {
+        VStack(spacing: 0) {
+            searchField
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
+                .padding(.bottom, 8)
+            List {
+                if isSearching {
+                    if !filteredConversations.isEmpty {
+                        Section("会话") {
+                            ForEach(filteredConversations) { summary in
+                                conversationRow(summary)
+                            }
+                        }
+                    }
+                    if !messageResults.isEmpty {
+                        Section("消息") {
+                            ForEach(messageResults) { message in
+                                Button {
+                                    openChat(message.peerId)
+                                } label: {
+                                    MessageResultRow(
+                                        message: message,
+                                        peerName: engine.displayName(for: message.peerId)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                } else {
+                    Section("最近聊天") {
                         ForEach(filteredConversations) { summary in
                             conversationRow(summary)
                         }
                     }
                 }
-                if !messageResults.isEmpty {
-                    Section("消息") {
-                        ForEach(messageResults) { message in
-                            Button {
-                                openChat(message.peerId)
-                            } label: {
-                                MessageResultRow(
-                                    message: message,
-                                    peerName: peer(for: message.peerId)?.displayName ?? String(message.peerId.prefix(8))
-                                )
-                            }
-                            .buttonStyle(.plain)
+            }
+            .listStyle(.insetGrouped)
+            .overlay {
+                if filteredConversations.isEmpty && messageResults.isEmpty {
+                    if isSearching {
+                        ContentUnavailableView.search(text: searchText)
+                    } else {
+                        ContentUnavailableView {
+                            Label("暂无会话", systemImage: "bubble.left.and.bubble.right")
+                        } description: {
+                            Text("点右上角「+」新建会话或添加好友")
                         }
                     }
                 }
-            } else {
-                ForEach(filteredConversations) { summary in
-                    conversationRow(summary)
-                }
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("会话")
-        .searchable(text: $searchText, prompt: "搜索")
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("聊天")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showNewChat = true
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .accessibilityLabel("新建会话")
-            }
-        }
-        .overlay {
-            if filteredConversations.isEmpty && messageResults.isEmpty {
-                if isSearching {
-                    ContentUnavailableView.search(text: searchText)
-                } else {
-                    ContentUnavailableView {
-                        Label("暂无会话", systemImage: "bubble.left.and.bubble.right")
-                    } description: {
-                        Text("点右上角新建会话")
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        showNewChat = true
+                    } label: {
+                        Label("新建会话", systemImage: "square.and.pencil")
                     }
+                    Button {
+                        showAddFriend = true
+                    } label: {
+                        Label("添加好友", systemImage: "person.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 32, height: 32)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Circle())
                 }
+                .accessibilityLabel("新建")
+                Button {
+                    openMe()
+                } label: {
+                    AvatarView(name: engine.me?.displayName ?? "", id: engine.me?.id ?? "", avatar: engine.me?.avatar, size: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("更多")
             }
         }
         .sheet(isPresented: $showNewChat) {
@@ -71,6 +101,9 @@ struct ChatsView: View {
                 showNewChat = false
                 openChat(peerId)
             }
+        }
+        .sheet(isPresented: $showAddFriend) {
+            AddFriendSheet(engine: engine)
         }
         .task(id: searchText) {
             let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -84,13 +117,41 @@ struct ChatsView: View {
         }
     }
 
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("搜索", text: $searchText)
+                .font(Theme.body)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     private func conversationRow(_ summary: ConversationSummary) -> some View {
         Button {
             openChat(summary.peerId)
         } label: {
             ConversationRow(
                 summary: summary,
-                peer: peer(for: summary.peerId),
+                name: engine.displayName(for: summary.peerId),
+                avatar: peer(for: summary.peerId)?.avatar,
+                online: peer(for: summary.peerId)?.online,
                 isTyping: engine.typingPeers.contains(summary.peerId),
                 draft: engine.drafts[summary.peerId]
             )
@@ -108,7 +169,7 @@ struct ChatsView: View {
         guard !query.isEmpty else { return engine.conversations }
         return engine.conversations.filter { summary in
             let peer = peer(for: summary.peerId)
-            let name = peer?.displayName.lowercased() ?? ""
+            let name = engine.displayName(for: summary.peerId).lowercased()
             let username = peer?.username.lowercased() ?? ""
             let preview = summary.lastMessage?.payload.preview.lowercased() ?? ""
             return name.contains(query) || username.contains(query) || preview.contains(query)
@@ -122,16 +183,18 @@ struct ChatsView: View {
 
 private struct ConversationRow: View {
     let summary: ConversationSummary
-    let peer: UserPublic?
+    let name: String
+    let avatar: String?
+    let online: Bool?
     let isTyping: Bool
     let draft: String?
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: displayName, id: summary.peerId, online: peer?.online, size: 46)
+            AvatarView(name: name, id: summary.peerId, avatar: avatar, online: online, size: 48)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(displayName)
+                    Text(name)
                         // 未读加粗、已读常规，扫视时能一眼分出待处理会话
                         .font(summary.unreadCount > 0 ? Theme.rowTitle : Theme.body)
                         .lineLimit(1)
@@ -151,12 +214,8 @@ private struct ConversationRow: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
-    }
-
-    private var displayName: String {
-        peer?.displayName ?? String(summary.peerId.prefix(8))
     }
 
     private var timestamp: String {
@@ -228,6 +287,7 @@ struct NewChatSheet: View {
     let engine: ChatEngine
     var onSelect: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var showAddFriend = false
 
     var body: some View {
         NavigationStack {
@@ -236,28 +296,36 @@ struct NewChatSheet: View {
                     ContentUnavailableView {
                         Label("还没有联系人", systemImage: "person.2")
                     } description: {
-                        Text("先到「联系人」搜索用户名并添加。")
+                        Text("先添加好友，再开始加密聊天。")
+                    } actions: {
+                        Button("添加好友") {
+                            showAddFriend = true
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                 } else {
                     List(engine.contacts) { contact in
                         Button {
                             onSelect(contact.id)
                         } label: {
-                            HStack(spacing: 10) {
-                                AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 40)
+                            HStack(spacing: 12) {
+                                AvatarView(name: contact.displayName, id: contact.id, avatar: contact.avatar, online: contact.online, size: 44)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(contact.displayName)
-                                        .font(Theme.listTitle)
+                                    Text(engine.displayName(for: contact.id))
+                                        .font(Theme.rowTitle)
+                                        .foregroundStyle(.primary)
                                     Text("@\(contact.username)")
                                         .font(Theme.secondary)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
                             }
+                            .padding(.vertical, 4)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
+                    .listStyle(.insetGrouped)
                 }
             }
             .navigationTitle("新建会话")
@@ -266,6 +334,9 @@ struct NewChatSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showAddFriend) {
+                AddFriendSheet(engine: engine)
             }
         }
     }

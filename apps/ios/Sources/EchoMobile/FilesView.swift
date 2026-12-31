@@ -34,31 +34,12 @@ struct FilesView: View {
 
     var body: some View {
         List {
-            ForEach(items) { item in
-                Button {
-                    openChat(item.peerId)
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: item.isImage ? "photo" : "doc.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 40, height: 40)
-                            .background(Theme.fillSubtle, in: RoundedRectangle(cornerRadius: Theme.radiusMedia, style: .continuous))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.name)
-                                .font(Theme.listTitle)
-                                .lineLimit(1)
-                            Text("\(peerName(item.peerId)) · \(Theme.byteCount(item.size)) · \(Theme.conversationTimestamp(item.date))")
-                                .font(Theme.secondary)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
+            if !items.isEmpty {
+                Section("全部文件（\(items.count)）") {
+                    ForEach(items) { item in
+                        fileRow(item)
                     }
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
         }
         .listStyle(.insetGrouped)
@@ -74,7 +55,36 @@ struct FilesView: View {
         }
     }
 
+    private func fileRow(_ item: FileItem) -> some View {
+        let tint: Color = item.isImage ? .teal : .orange
+        return Button {
+            openChat(item.peerId)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: item.isImage ? "photo.fill" : "doc.fill")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(tint)
+                    .frame(width: 44, height: 44)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.name)
+                        .font(Theme.rowTitle)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("\(peerName(item.peerId)) · \(Theme.byteCount(item.size)) · \(Theme.conversationTimestamp(item.date))")
+                        .font(Theme.secondary)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func peerName(_ id: String) -> String {
-        engine.contacts.first { $0.id == id }?.displayName ?? String(id.prefix(8))
+        engine.displayName(for: id)
     }
 }

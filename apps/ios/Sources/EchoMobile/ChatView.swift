@@ -27,6 +27,11 @@ struct ChatView: View {
         engine.blockedUserIds.contains(peerId)
     }
 
+    /// 标题用备注优先的显示名；已不是联系人时退回「会话」
+    private var titleName: String {
+        peer == nil ? "会话" : engine.displayName(for: peerId)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let warning = engine.identityWarnings[peerId] {
@@ -66,9 +71,9 @@ struct ChatView: View {
                 } label: {
                     HStack(spacing: 8) {
                         // 不展示在线/离线状态，导航栏头像也不叠绿点
-                        AvatarView(name: peer?.displayName ?? "会话", id: peerId, online: nil, size: 36)
+                        AvatarView(name: peer?.displayName ?? "会话", id: peerId, avatar: peer?.avatar, online: nil, size: 36)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(peer?.displayName ?? "会话")
+                            Text(titleName)
                                 .font(Theme.rowTitle)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -81,7 +86,7 @@ struct ChatView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(peer?.displayName ?? "会话")\(isTyping ? "，正在输入…" : "")，点按查看资料与安全码")
+                .accessibilityLabel("\(titleName)\(isTyping ? "，正在输入…" : "")，点按查看资料与安全码")
             }
         }
         .sheet(isPresented: $showInfo) {

@@ -1,15 +1,17 @@
 import SwiftUI
 import EchoKit
 
+/// 联系人页：顶部三列入口卡（添加好友 / 我的名片 / 屏蔽名单）+ 联系人列表（备注优先显示）
 struct ContactsView: View {
     let engine: ChatEngine
     var openChat: (String) -> Void
 
-    @State private var query = ""
-    @State private var results: [UserPublic] = []
-    @State private var searching = false
+    @State private var showAddFriend = false
+    @State private var showMyCard = false
+    @State private var showBlocked = false
+    @State private var remarkTarget: UserPublic?
     @State private var errorText: String?
-    @State private var pendingAdd: String?
+    @State private var didApplyDebugHook = false
 
     var body: some View {
         List {
@@ -18,131 +20,139 @@ struct ContactsView: View {
                     .font(Theme.caption)
                     .foregroundStyle(.red)
             }
-            if !results.isEmpty {
-                Section("搜索结果") {
-                    ForEach(results) { user in
-                        resultRow(user)
+
+            Section {
+                HStack(alignment: .top, spacing: 10) {
+                    ActionCard(title: "添加好友", subtitle: "搜索用户名添加", systemImage: "person.badge.plus", tint: .green) {
+                        showAddFriend = true
+                    }
+                    ActionCard(title: "我的名片", subtitle: "分享用户名", systemImage: "person.text.rectangle", tint: .blue) {
+                        showMyCard = true
+                    }
+                    ActionCard(title: "屏蔽名单", subtitle: "管理已屏蔽的人", systemImage: "hand.raised.fill", tint: .orange) {
+                        showBlocked = true
                     }
                 }
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
-            Section("联系人（\(engine.contacts.count)）") {
-                ForEach(engine.contacts) { contact in
-                    Button {
-                        openChat(contact.id)
-                    } label: {
-                        HStack(spacing: 10) {
-                            AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 38)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(contact.displayName)
-                                    .font(Theme.listTitle)
-                                    .lineLimit(1)
-                                Text("@\(contact.username)")
-                                    .font(Theme.secondary)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            Task { @MainActor in
-                                do {
-                                    try await engine.removeContact(userId: contact.id)
-                                } catch {
-                                    errorText = error.localizedDescription
-                                }
-                            }
+
+            if engine.contacts.isEmpty {
+                Section {
+                    VStack(spacing: 10) {
+                        Image(systemName: "person.2")
+                            .font(.system(size: 32, weight: .light))
+                            .foregroundStyle(.tertiary)
+                        Text("暂无联系人")
+                            .font(Theme.heading)
+                            .foregroundStyle(.secondary)
+                        Text("搜索用户名添加好友，开始加密聊天")
+                            .font(Theme.secondary)
+                            .foregroundStyle(.secondary)
+                        Button {
+                            showAddFriend = true
                         } label: {
-                            Label("删除", systemImage: "trash")
+                            Label("添加好友", systemImage: "person.badge.plus")
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                        .padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+            } else {
+                Section("联系人（\(engine.contacts.count)）") {
+                    ForEach(engine.contacts) { contact in
+                        contactRow(contact)
                     }
                 }
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("联系人")
-        .searchable(text: $query, prompt: "搜索用户名")
-        .overlay {
-            if engine.contacts.isEmpty && results.isEmpty && query.isEmpty {
-                ContentUnavailableView {
-                    Label("暂无联系人", systemImage: "person.2")
-                } description: {
-                    Text("搜索用户名添加联系人")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showAddFriend = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
                 }
+                .accessibilityLabel("搜索并添加好友")
             }
         }
-        .task(id: query) {
-            let trimmed = query.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else {
-                results = []
-                errorText = nil
-                return
-            }
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled else { return }
-            await runSearch(trimmed)
+        .sheet(isPresented: $showAddFriend) {
+            AddFriendSheet(engine: engine, initialQuery: DebugHooks.addFriendQuery)
+        }
+        .sheet(isPresented: $showMyCard) {
+            MyCardSheet(engine: engine)
+        }
+        .sheet(item: $remarkTarget) { contact in
+            RemarkEditSheet(engine: engine, contact: contact)
+        }
+        .navigationDestination(isPresented: $showBlocked) {
+            BlockedListView(engine: engine)
+        }
+        .onAppear {
+            guard !didApplyDebugHook, let query = DebugHooks.addFriendQuery, !query.isEmpty else { return }
+            didApplyDebugHook = true
+            showAddFriend = true
         }
     }
 
-    @ViewBuilder
-    private func resultRow(_ user: UserPublic) -> some View {
-        HStack(spacing: 10) {
-            AvatarView(name: user.displayName, id: user.id, online: user.online, size: 38)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(user.displayName)
-                    .font(Theme.listTitle)
-                    .lineLimit(1)
-                Text("@\(user.username)")
-                    .font(Theme.secondary)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            if isContact(user.id) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("已是联系人")
-            } else {
-                Button(pendingAdd == user.id ? "添加中…" : "添加") {
-                    Task { @MainActor in await add(user) }
+    private func contactRow(_ contact: UserPublic) -> some View {
+        Button {
+            openChat(contact.id)
+        } label: {
+            HStack(spacing: 12) {
+                AvatarView(name: contact.displayName, id: contact.id, avatar: contact.avatar, online: contact.online, size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(engine.displayName(for: contact.id))
+                        .font(Theme.rowTitle)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle(for: contact))
+                        .font(Theme.secondary)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(pendingAdd == user.id)
+                Spacer(minLength: 4)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button {
+                remarkTarget = contact
+            } label: {
+                Label("备注", systemImage: "pencil")
+            }
+            .tint(.orange)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                Task { @MainActor in
+                    do {
+                        try await engine.removeContact(userId: contact.id)
+                    } catch {
+                        errorText = error.localizedDescription
+                    }
+                }
+            } label: {
+                Label("删除", systemImage: "trash")
             }
         }
     }
 
-    private func isContact(_ id: String) -> Bool {
-        engine.contacts.contains { $0.id == id }
-    }
-
-    private func add(_ user: UserPublic) async {
-        pendingAdd = user.id
-        defer { pendingAdd = nil }
-        do {
-            try await engine.addContact(userId: user.id)
-            errorText = nil
-        } catch {
-            errorText = error.localizedDescription
+    /// 有备注时副行保留对方真实昵称，避免只看到备注名
+    private func subtitle(for contact: UserPublic) -> String {
+        if let remark = engine.contactRemarks[contact.id], !remark.isEmpty {
+            return "\(contact.displayName) · @\(contact.username)"
         }
-    }
-
-    private func runSearch(_ trimmed: String) async {
-        searching = true
-        defer { searching = false }
-        do {
-            let users = try await engine.searchUsers(trimmed)
-            // .task(id: query) 取消后 WS 请求仍会返回：丢弃过期结果，别覆盖清空/新查询的结果
-            guard !Task.isCancelled else { return }
-            results = users
-            errorText = nil
-        } catch {
-            guard !Task.isCancelled else { return }
-            errorText = error.localizedDescription
-        }
+        return "@\(contact.username)"
     }
 }

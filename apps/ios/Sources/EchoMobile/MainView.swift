@@ -13,6 +13,7 @@ struct MainView: View {
     @State private var chatsPath: [String] = []
     @State private var contactsPath: [String] = []
     @State private var filesPath: [String] = []
+    @State private var mePath: [String] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,12 +22,12 @@ struct MainView: View {
             }
             TabView(selection: $tab) {
                 NavigationStack(path: $chatsPath) {
-                    ChatsView(engine: engine) { chatsPath.append($0) }
+                    ChatsView(engine: engine, openMe: { tab = .me }) { chatsPath.append($0) }
                         .navigationDestination(for: String.self) { peerId in
                             ChatView(engine: engine, peerId: peerId)
                         }
                 }
-                .tabItem { Label("会话", systemImage: "bubble.left.and.bubble.right") }
+                .tabItem { Label("聊天", systemImage: "bubble.left.and.bubble.right") }
                 .badge(unreadTotal)
                 .tag(MainTab.chats)
 
@@ -48,11 +49,23 @@ struct MainView: View {
                 .tabItem { Label("文件", systemImage: "folder") }
                 .tag(MainTab.files)
 
-                NavigationStack {
-                    MeView(engine: engine)
+                NavigationStack(path: $mePath) {
+                    MeView(
+                        engine: engine,
+                        openChat: { mePath.append($0) },
+                        openFiles: { tab = .files }
+                    )
+                    .navigationDestination(for: String.self) { peerId in
+                        ChatView(engine: engine, peerId: peerId)
+                    }
                 }
-                .tabItem { Label("我", systemImage: "person.crop.circle") }
+                .tabItem { Label("更多", systemImage: "ellipsis.circle") }
                 .tag(MainTab.me)
+            }
+        }
+        .onAppear {
+            if let peer = DebugHooks.remarkPeer, let text = DebugHooks.remarkText {
+                engine.setContactRemark(text, for: peer)
             }
         }
         .onChange(of: model.pendingPeerId, initial: true) { _, peerId in

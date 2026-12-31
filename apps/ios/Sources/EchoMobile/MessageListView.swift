@@ -47,7 +47,7 @@ struct MessageListView: View {
                         }
                     }
                     if isTyping {
-                        TypingBubble(peerId: peerId, peerName: peerName)
+                        TypingBubble(peerId: peerId, peerName: peerName, avatar: peer?.avatar)
                     }
                     Color.clear
                         .frame(height: 1)
@@ -196,8 +196,12 @@ struct MessageListView: View {
         }
     }
 
+    private var peer: UserPublic? {
+        engine.contacts.first { $0.id == peerId }
+    }
+
     private var peerName: String {
-        engine.contacts.first { $0.id == peerId }?.displayName ?? String(peerId.prefix(8))
+        engine.displayName(for: peerId)
     }
 
     static func buildItems(_ messages: [StoredMessage]) -> [ChatItem] {
@@ -250,10 +254,11 @@ private struct DayHeader: View {
 private struct TypingBubble: View {
     let peerId: String
     let peerName: String
+    let avatar: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
-            AvatarView(name: peerName, id: peerId, size: 32)
+            AvatarView(name: peerName, id: peerId, avatar: avatar, size: 32)
             Text("正在输入…")
                 .font(Theme.body)
                 .foregroundStyle(.secondary)

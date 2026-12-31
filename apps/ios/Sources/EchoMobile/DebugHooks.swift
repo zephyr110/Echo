@@ -44,4 +44,48 @@ enum DebugHooks {
         nil
         #endif
     }
+
+    /// 联系人页启动后自动弹出「添加好友」并预填该查询词
+    static var addFriendQuery: String? {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "uitestAddFriend")
+        #else
+        nil
+        #endif
+    }
+
+    /// 「更多」页启动后自动进入编辑资料
+    static var openProfileEdit: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenProfileEdit")
+        #else
+        false
+        #endif
+    }
+
+    /// 联系人资料页出现时自动弹出备注编辑
+    static var openRemarkEditor: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestRemarkEditor")
+        #else
+        false
+        #endif
+    }
+
+    /// 启动时为该联系人写入本地备注（配合 uitestRemarkText），用于截图核对备注显示
+    static var remarkPeer: String? {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "uitestRemarkPeer")
+        #else
+        nil
+        #endif
+    }
+
+    static var remarkText: String? {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "uitestRemarkText")
+        #else
+        nil
+        #endif
+    }
 }
