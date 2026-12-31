@@ -23,7 +23,7 @@ struct ContactsView: View {
 
             Section {
                 HStack(alignment: .top, spacing: 10) {
-                    ActionCard(title: "添加好友", subtitle: "搜索用户名添加", systemImage: "person.badge.plus", tint: .green) {
+                    ActionCard(title: "添加好友", subtitle: "按用户名搜索", systemImage: "person.badge.plus", tint: .green) {
                         showAddFriend = true
                     }
                     ActionCard(title: "我的名片", subtitle: "分享用户名", systemImage: "person.text.rectangle", tint: .blue) {
@@ -33,7 +33,8 @@ struct ContactsView: View {
                         showBlocked = true
                     }
                 }
-                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
+                // 行内容贴齐分组卡左右边缘（默认 16pt 内边距会比下面的列表卡多缩进一截）
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             }
@@ -81,6 +82,7 @@ struct ContactsView: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
+                .tint(.primary)
                 .accessibilityLabel("搜索并添加好友")
             }
         }

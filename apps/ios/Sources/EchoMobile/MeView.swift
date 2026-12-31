@@ -21,6 +21,8 @@ struct MeView: View {
     @State private var showAddFriend = false
     @State private var showNewChat = false
     @State private var showMyCard = false
+    @State private var showBlocked = false
+    @State private var showAbout = false
     @State private var didApplyDebugHook = false
 
     private var model: AppModel { AppModel.shared }
@@ -35,7 +37,8 @@ struct MeView: View {
                     profileCard
                 }
                 .buttonStyle(.plain)
-                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
+                // 贴齐分组卡左右边缘（默认 16pt 内边距会让封面卡比下面的列表卡窄一截）
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             }
@@ -55,7 +58,7 @@ struct MeView: View {
                         openFiles()
                     }
                 }
-                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             } header: {
@@ -107,7 +110,7 @@ struct MeView: View {
                     icon: "server.rack",
                     tint: .teal,
                     title: "服务器",
-                    subtitle: model.serverURLString
+                    value: model.serverURLString
                 )
 
                 NavigationLink(value: MeRoute.about) {
@@ -144,6 +147,7 @@ struct MeView: View {
                     Image(systemName: "ellipsis.circle")
                         .font(.system(size: 18))
                 }
+                .tint(.primary)
                 .accessibilityLabel("更多操作")
             }
         }
@@ -157,6 +161,12 @@ struct MeView: View {
         }
         .navigationDestination(isPresented: $showProfileEdit) {
             ProfileEditView(engine: engine)
+        }
+        .navigationDestination(isPresented: $showBlocked) {
+            BlockedListView(engine: engine)
+        }
+        .navigationDestination(isPresented: $showAbout) {
+            AboutView()
         }
         .sheet(isPresented: $showAddFriend) {
             AddFriendSheet(engine: engine)
@@ -182,6 +192,10 @@ struct MeView: View {
             guard !didApplyDebugHook else { return }
             didApplyDebugHook = true
             if DebugHooks.openProfileEdit { showProfileEdit = true }
+            if DebugHooks.openMyCard { showMyCard = true }
+            if DebugHooks.openNewChat { showNewChat = true }
+            if DebugHooks.openBlocked { showBlocked = true }
+            if DebugHooks.openAbout { showAbout = true }
         }
     }
 
@@ -267,29 +281,20 @@ private struct SettingsRow: View {
     let tint: Color
     let title: String
     var value: String? = nil
-    var subtitle: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
             RowIcon(systemName: icon, tint: tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(Theme.listBody)
-                    .foregroundStyle(.primary)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(Theme.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
-                }
-            }
+            Text(title)
+                .font(Theme.listBody)
+                .foregroundStyle(.primary)
             Spacer(minLength: 8)
             if let value {
                 Text(value)
                     .font(Theme.listBody)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
     }
@@ -344,7 +349,10 @@ struct BlockedListView: View {
                     .padding(.vertical, 2)
                 }
             } footer: {
-                Text("屏蔽后双方都无法向对方发送消息；可在此处随时解除。")
+                // 空列表时 section 仍会渲染 footer，跑到屏幕顶部很突兀
+                if !blockedIds.isEmpty {
+                    Text("屏蔽后双方都无法向对方发送消息；可在此处随时解除。")
+                }
             }
         }
         .listStyle(.insetGrouped)
@@ -368,7 +376,7 @@ struct AboutView: View {
         List {
             Section {
                 LabeledContent("版本", value: Self.version)
-                LabeledContent("协议", value: "Echo 协议 v\(EchoProtocol.version)")
+                LabeledContent("协议", value: "v\(EchoProtocol.version)")
                 LabeledContent("开源许可", value: "MIT")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {

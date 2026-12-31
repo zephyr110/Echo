@@ -88,4 +88,37 @@ enum DebugHooks {
         nil
         #endif
     }
+
+    /// 「更多」页启动后自动打开 我的名片 / 新建会话 / 屏蔽名单 / 关于（截图核对子页用）
+    static var openMyCard: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenMyCard")
+        #else
+        false
+        #endif
+    }
+
+    static var openNewChat: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenNewChat")
+        #else
+        false
+        #endif
+    }
+
+    static var openBlocked: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenBlocked")
+        #else
+        false
+        #endif
+    }
+
+    static var openAbout: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenAbout")
+        #else
+        false
+        #endif
+    }
 }

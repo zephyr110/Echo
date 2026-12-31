@@ -31,59 +31,60 @@ struct AddFriendSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    searchField
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-                if !trimmed.isEmpty {
-                    Section("搜索结果") {
-                        if let errorText {
-                            Text(errorText)
-                                .font(Theme.caption)
-                                .foregroundStyle(.red)
-                        } else if results.isEmpty {
-                            Text(searching ? "搜索中…" : "未找到匹配的用户")
-                                .font(Theme.secondary)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(results) { user in
-                                resultRow(user)
+            VStack(spacing: 0) {
+                searchField
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                List {
+                    if !trimmed.isEmpty {
+                        Section("搜索结果") {
+                            if let errorText {
+                                Text(errorText)
+                                    .font(Theme.caption)
+                                    .foregroundStyle(.red)
+                            } else if results.isEmpty {
+                                Text(searching ? "搜索中…" : "未找到匹配的用户")
+                                    .font(Theme.secondary)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(results) { user in
+                                    resultRow(user)
+                                }
                             }
                         }
                     }
-                }
-                Section {
-                    HStack(spacing: 12) {
-                        AvatarView(name: me?.displayName ?? "", id: me?.id ?? "", avatar: me?.avatar, size: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(me?.displayName ?? "我")
-                                .font(Theme.rowTitle)
-                                .lineLimit(1)
-                            Text("我的用户名 @\(me?.username ?? "")")
-                                .font(Theme.secondary)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                    Section {
+                        HStack(spacing: 12) {
+                            AvatarView(name: me?.displayName ?? "", id: me?.id ?? "", avatar: me?.avatar, size: 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(me?.displayName ?? "我")
+                                    .font(Theme.rowTitle)
+                                    .lineLimit(1)
+                                Text("@\(me?.username ?? "")")
+                                    .font(Theme.secondary)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Button(copiedUsername ? "已复制" : "复制") {
+                                UIPasteboard.general.string = me?.username ?? ""
+                                copiedUsername = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled((me?.username ?? "").isEmpty)
                         }
-                        Spacer(minLength: 4)
-                        Button(copiedUsername ? "已复制" : "复制") {
-                            UIPasteboard.general.string = me?.username ?? ""
-                            copiedUsername = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled((me?.username ?? "").isEmpty)
+                        .padding(.vertical, 2)
+                    } header: {
+                        Text("我的用户名")
+                    } footer: {
+                        Text("把用户名告诉好友，对方搜索后即可添加你。")
                     }
-                    .padding(.vertical, 2)
-                } header: {
-                    Text("我的用户名")
-                } footer: {
-                    Text("把用户名告诉好友，对方搜索后即可添加你。")
                 }
+                .listStyle(.insetGrouped)
             }
-            .listStyle(.insetGrouped)
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("添加好友")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

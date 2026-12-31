@@ -82,10 +82,11 @@ struct ChatsView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
                         .frame(width: 32, height: 32)
                         .background(Color(uiColor: .tertiarySystemFill), in: Circle())
                 }
+                // 工具栏默认把图标染成 accent；参考图是主色图标，显式压回 primary
+                .tint(.primary)
                 .accessibilityLabel("新建")
                 Button {
                     openMe()
