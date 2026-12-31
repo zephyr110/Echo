@@ -174,6 +174,7 @@ public final class EchoDB: @unchecked Sendable {
         """)
         try ensureColumn("messages", "envelope", "TEXT")
         try ensureColumn("messages", "envelope_kind", "TEXT")
+        try ensureColumn("contacts", "remark", "TEXT")
         try migratePlaintextDrafts()
     }
 
@@ -388,7 +389,7 @@ public final class EchoDB: @unchecked Sendable {
         defer { lock.unlock() }
         let statement = try prepare("""
         SELECT user_id, username, display_name, avatar, signature, online FROM contacts
-        ORDER BY display_name COLLATE NOCASE, username COLLATE NOCASE
+        ORDER BY COALESCE(NULLIF(remark, ''), display_name) COLLATE NOCASE, username COLLATE NOCASE
         """)
         defer { sqlite3_finalize(statement) }
         var result: [UserPublic] = []
@@ -454,6 +455,32 @@ public final class EchoDB: @unchecked Sendable {
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, userId)
         try stepDone(statement)
+    }
+
+    /// 备注名只存本机（upsertContact 的 ON CONFLICT 不碰 remark 列）；NULL 即无备注
+    public func setContactRemark(userId: String, remark: String?) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("UPDATE contacts SET remark = ?2, updated_at = ?3 WHERE user_id = ?1")
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, userId)
+        bindOptText(statement, 2, remark)
+        bindInt(statement, 3, nowMillis())
+        try stepDone(statement)
+    }
+
+    public func contactRemarks() throws -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("SELECT user_id, remark FROM contacts WHERE remark IS NOT NULL AND remark != ''")
+        defer { sqlite3_finalize(statement) }
+        var result: [String: String] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let id = columnText(statement, 0), let remark = columnText(statement, 1) {
+                result[id] = remark
+            }
+        }
+        return result
     }
 
     // MARK: - Messages

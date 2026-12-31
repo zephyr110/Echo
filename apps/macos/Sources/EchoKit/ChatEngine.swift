@@ -77,6 +77,8 @@ public final class ChatEngine {
     public private(set) var blockedUserIds: Set<String> = []
     /// peerId → 草稿文本（侧栏会话行显示「草稿：」）
     public private(set) var drafts: [String: String] = [:]
+    /// peerId → 本地备注名（只存本机，不上传服务器）
+    public private(set) var contactRemarks: [String: String] = [:]
     public private(set) var lastError: String?
     public var activePeerID: String?
     /// 入站新消息落库后回调（本地通知用）
@@ -198,6 +200,7 @@ public final class ChatEngine {
         identityWarnings = [:]
         blockedUserIds = []
         drafts = [:]
+        contactRemarks = [:]
         clearAttachmentCache()
         activePeerID = nil
         lastError = nil
@@ -832,6 +835,20 @@ public final class ChatEngine {
         return try decode(UsersReply.self, from: data).users
     }
 
+    /// 设置或清除联系人备注名（只影响本机显示；空白串等同清除）
+    public func setContactRemark(_ remark: String?, for userId: String) {
+        let trimmed = remark?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        try? db.setContactRemark(userId: userId, remark: trimmed.isEmpty ? nil : trimmed)
+        refreshFromDB()
+    }
+
+    /// 会话显示名：备注名优先，其次联系人昵称；未知会话回退 id 前缀
+    public func displayName(for peerId: String) -> String {
+        if let remark = contactRemarks[peerId], !remark.isEmpty { return remark }
+        if let contact = contacts.first(where: { $0.id == peerId }) { return contact.displayName }
+        return String(peerId.prefix(8))
+    }
+
     @discardableResult
     public func updateProfile(displayName: String?, avatar: String?, signature: String?) async throws -> UserPublic {
         var data: [String: JSONValue] = [:]
@@ -884,7 +901,7 @@ public final class ChatEngine {
             guard let presence = try? decode(PresenceEvent.self, from: event.data) else { return }
             try? db.setOnline(userId: presence.userId, online: presence.online)
             contacts = (try? db.contacts()) ?? []
-        case "contact.added":
+        case "contact.added", "contact.updated":
             guard let added = try? decode(ContactEvent.self, from: event.data) else { return }
             try? db.upsertContact(added.user)
             refreshFromDB()
@@ -904,6 +921,7 @@ public final class ChatEngine {
         contacts = (try? db.contacts()) ?? []
         conversations = (try? db.conversationSummaries()) ?? []
         drafts = (try? db.allDrafts()) ?? [:]
+        contactRemarks = (try? db.contactRemarks()) ?? [:]
         var peers = Set(conversations.map(\.peerId))
         peers.formUnion(messagesByPeer.keys)
         if let activePeerID { peers.insert(activePeerID) }

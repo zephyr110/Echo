@@ -104,6 +104,24 @@ final class DatabaseTests: XCTestCase {
         XCTAssertFalse(raw.containsBytes(Data("SESSION-SECRET-42".utf8)))
     }
 
+    func testContactRemarkPersistsAcrossUpsertAndSortsFirst() throws {
+        let dir = try makeTempDir("db")
+        let db = try openDB(dir)
+        try db.upsertContact(UserPublic(id: "u1", username: "bob", displayName: "Bob"))
+        try db.upsertContact(UserPublic(id: "u2", username: "carol", displayName: "Carol"))
+        try db.setContactRemark(userId: "u1", remark: "老友")
+        XCTAssertEqual(try db.contactRemarks(), ["u1": "老友"])
+        // 联系人资料刷新不覆盖本地备注
+        try db.upsertContact(UserPublic(id: "u1", username: "bob", displayName: "Bob New"))
+        XCTAssertEqual(try db.contactRemarks()["u1"], "老友")
+        // 排序按显示名：备注「老友」排在 Carol 之后
+        XCTAssertEqual(try db.contacts().map(\.id), ["u2", "u1"])
+        try db.setContactRemark(userId: "u1", remark: nil)
+        XCTAssertNil(try db.contactRemarks()["u1"])
+        XCTAssertEqual(try db.contacts().map(\.id), ["u1", "u2"])
+        db.close()
+    }
+
     func testSettingsAndDrafts() throws {
         let dir = try makeTempDir("db")
         let db = try openDB(dir)
