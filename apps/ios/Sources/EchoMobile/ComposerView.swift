@@ -94,7 +94,8 @@ struct ComposerView: View {
                 .accessibilityLabel("发送")
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            // 上下对称留白，避免输入框贴着分割线
+            .padding(.vertical, 8)
             .background(.bar)
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)

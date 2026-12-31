@@ -65,21 +65,23 @@ struct ChatView: View {
                     showInfo = true
                 } label: {
                     HStack(spacing: 8) {
-                        // 在线状态已写在副标题，导航栏头像不叠绿点
+                        // 不展示在线/离线状态，导航栏头像也不叠绿点
                         AvatarView(name: peer?.displayName ?? "会话", id: peerId, online: nil, size: 36)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(peer?.displayName ?? "会话")
                                 .font(Theme.rowTitle)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text(subtitle)
-                                .font(Theme.meta)
-                                .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
+                            if isTyping {
+                                Text("正在输入…")
+                                    .font(Theme.meta)
+                                    .foregroundStyle(Color.accentColor)
+                            }
                         }
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(peer?.displayName ?? "会话")，\(subtitle)，点按查看资料与安全码")
+                .accessibilityLabel("\(peer?.displayName ?? "会话")\(isTyping ? "，正在输入…" : "")，点按查看资料与安全码")
             }
         }
         .sheet(isPresented: $showInfo) {
@@ -131,11 +133,6 @@ struct ChatView: View {
                 _ = try? await engine.sendText(text, to: peerId)
             }
         }
-    }
-
-    private var subtitle: String {
-        if isTyping { return "正在输入…" }
-        return peer?.online == true ? "在线" : "离线"
     }
 }
 
