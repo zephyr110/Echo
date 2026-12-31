@@ -64,29 +64,26 @@ struct ChatView: View {
                 Button {
                     showInfo = true
                 } label: {
-                    VStack(spacing: 0) {
-                        Text(peer?.displayName ?? "会话")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        HStack(spacing: 3) {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 8))
-                            Text(subtitle)
-                                .font(.system(size: 11))
+                    HStack(spacing: 8) {
+                        // 在线状态已写在副标题，导航栏头像不叠绿点
+                        AvatarView(name: peer?.displayName ?? "会话", id: peerId, online: nil, size: 28)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(peer?.displayName ?? "会话")
+                                .font(Theme.rowTitle)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            HStack(spacing: 3) {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 8))
+                                Text(subtitle)
+                                    .font(Theme.meta)
+                            }
+                            .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
                         }
-                        .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
                     }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(peer?.displayName ?? "会话")，\(subtitle)，点按查看资料与安全码")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showInfo = true
-                } label: {
-                    Image(systemName: "person.circle")
-                }
-                .accessibilityLabel("联系人资料与安全码")
             }
         }
         .sheet(isPresented: $showInfo) {
@@ -156,7 +153,7 @@ private struct IdentityWarningBanner: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.shield.fill")
                 Text(text)
-                    .font(.footnote)
+                    .font(Theme.secondary)
                 Spacer(minLength: 4)
             }
             HStack(spacing: 8) {
@@ -164,7 +161,7 @@ private struct IdentityWarningBanner: View {
                 Button("查看安全码", action: onReview)
                 Button("知道了", action: onDismiss)
             }
-            .font(.footnote)
+            .font(Theme.secondary)
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
@@ -184,7 +181,7 @@ private struct AttachmentErrorBanner: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
             Text(text)
-                .font(.footnote)
+                .font(Theme.secondary)
                 .lineLimit(2)
             Spacer()
             Button("好", action: onDismiss)
@@ -207,7 +204,7 @@ private struct BlockedBar: View {
             Image(systemName: "hand.raised.fill")
                 .foregroundStyle(.secondary)
             Text("已屏蔽，解除后可继续发送消息")
-                .font(.footnote)
+                .font(Theme.secondary)
                 .foregroundStyle(.secondary)
             Spacer()
             Button("解除屏蔽", action: onUnblock)

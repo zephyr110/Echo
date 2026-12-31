@@ -133,17 +133,17 @@ private struct ConversationRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(displayName)
                         // 未读加粗、已读常规，扫视时能一眼分出待处理会话
-                        .font(.system(size: 16, weight: summary.unreadCount > 0 ? .semibold : .regular))
+                        .font(summary.unreadCount > 0 ? Theme.rowTitle : Theme.body)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Text(timestamp)
-                        .font(.caption)
+                        .font(Theme.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(previewText)
-                        .font(.system(size: 14))
+                        .font(Theme.preview)
                         .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -182,11 +182,11 @@ private struct ConversationRow: View {
             switch last.status {
             case .pending:
                 Image(systemName: "clock")
-                    .font(.system(size: 11))
+                    .font(Theme.meta)
                     .foregroundStyle(.secondary)
             case .failed:
                 Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 13))
+                    .font(Theme.secondary)
                     .foregroundStyle(.red)
             default:
                 EmptyView()
@@ -203,16 +203,16 @@ private struct MessageResultRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(peerName)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(Theme.listTitle)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Text(Theme.conversationTimestamp(message.createdAt))
-                    .font(.caption)
+                    .font(Theme.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Text(message.payload.preview)
-                .font(.system(size: 13))
+                .font(Theme.secondary)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
@@ -247,9 +247,9 @@ struct NewChatSheet: View {
                                 AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 40)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(contact.displayName)
-                                        .font(.system(size: 15, weight: .medium))
+                                        .font(Theme.listTitle)
                                     Text("@\(contact.username)")
-                                        .font(.system(size: 13))
+                                        .font(Theme.secondary)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()

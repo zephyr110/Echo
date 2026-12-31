@@ -38,18 +38,18 @@ struct FilesView: View {
                 Button {
                     openChat(item.peerId)
                 } label: {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         Image(systemName: item.isImage ? "photo" : "doc.fill")
                             .font(.system(size: 15))
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 36, height: 36)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(Theme.fillSubtle, in: RoundedRectangle(cornerRadius: Theme.radiusMedia, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name)
-                                .font(.system(size: 15))
+                                .font(Theme.listBody)
                                 .lineLimit(1)
                             Text("\(peerName(item.peerId)) · \(Theme.byteCount(item.size)) · \(Theme.conversationTimestamp(item.date))")
-                                .font(.caption)
+                                .font(Theme.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }

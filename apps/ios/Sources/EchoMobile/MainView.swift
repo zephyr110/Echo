@@ -82,10 +82,10 @@ struct ConnectionBanner: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.footnote.weight(.medium))
+                    .font(Theme.secondaryMedium)
                 if engine.phase == .reconnecting, let error = engine.lastError {
                     Text(error)
-                        .font(.caption2)
+                        .font(Theme.meta)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }

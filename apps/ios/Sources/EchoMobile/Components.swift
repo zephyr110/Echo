@@ -41,7 +41,7 @@ struct UnreadBadge: View {
 
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
-            .font(.system(size: 11, weight: .semibold))
+            .font(Theme.metaSemibold)
             .monospacedDigit()
             .foregroundStyle(.white)
             .padding(.horizontal, 6)

@@ -31,7 +31,7 @@ struct ProfileEditView: View {
             }
             if let errorText {
                 Text(errorText)
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.red)
             }
         }
@@ -101,26 +101,27 @@ struct ContactProfileView: View {
                     VStack(spacing: 8) {
                         AvatarView(name: user.displayName, id: user.id, online: user.online, size: 64)
                         Text(user.displayName)
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(Theme.title)
                         Text("@\(user.username)")
-                            .font(.footnote)
+                            .font(Theme.secondary)
                             .foregroundStyle(.secondary)
                         if let signature = user.signature, !signature.isEmpty {
                             Text(signature)
-                                .font(.footnote)
+                                .font(Theme.secondary)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 8)
                     .listRowBackground(Color.clear)
                 }
 
                 Section {
                     if let safetyNumber {
                         Text(Self.grouped(safetyNumber))
-                            .font(.system(size: 15, weight: .medium, design: .monospaced))
+                            .font(Theme.mono)
+                            .lineSpacing(4)
                             .multilineTextAlignment(.center)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity)
@@ -132,7 +133,7 @@ struct ContactProfileView: View {
                         }
                     } else {
                         Text(safetyError ?? "发送一条消息后可查看安全码")
-                            .font(.caption)
+                            .font(Theme.caption)
                             .foregroundStyle(.secondary)
                     }
                 } header: {

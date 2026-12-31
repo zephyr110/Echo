@@ -15,7 +15,7 @@ struct ContactsView: View {
         List {
             if let errorText {
                 Text(errorText)
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.red)
             }
             if !results.isEmpty {
@@ -34,10 +34,10 @@ struct ContactsView: View {
                             AvatarView(name: contact.displayName, id: contact.id, online: contact.online, size: 38)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(contact.displayName)
-                                    .font(.system(size: 15, weight: .medium))
+                                    .font(Theme.listTitle)
                                     .lineLimit(1)
                                 Text("@\(contact.username)")
-                                    .font(.system(size: 13))
+                                    .font(Theme.secondary)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
@@ -93,10 +93,10 @@ struct ContactsView: View {
             AvatarView(name: user.displayName, id: user.id, online: user.online, size: 38)
             VStack(alignment: .leading, spacing: 1) {
                 Text(user.displayName)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(Theme.listTitle)
                     .lineLimit(1)
                 Text("@\(user.username)")
-                    .font(.system(size: 13))
+                    .font(Theme.secondary)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }

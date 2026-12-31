@@ -27,15 +27,15 @@ struct MeView: View {
                         )
                         VStack(alignment: .leading, spacing: 2) {
                             Text(engine.me?.displayName ?? "")
-                                .font(.system(size: 18, weight: .semibold))
+                                .font(Theme.heading)
                                 .lineLimit(1)
                             Text("@\(engine.me?.username ?? "")")
-                                .font(.footnote)
+                                .font(Theme.secondary)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             if let signature = engine.me?.signature, !signature.isEmpty {
                                 Text(signature)
-                                    .font(.footnote)
+                                    .font(Theme.secondary)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
@@ -55,30 +55,29 @@ struct MeView: View {
                 .labelsHidden()
             }
 
-            Section("通知") {
+            Section {
                 Toggle("在通知中显示消息内容", isOn: $notificationPreview)
+            } header: {
+                Text("通知")
+            } footer: {
                 Text("关闭时仅在通知中提示「新消息」。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
-            Section("服务器") {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.serverURLString)
-                        .font(.system(size: 15))
-                        .textSelection(.enabled)
-                        .lineLimit(2)
-                    Text("退出登录后可切换服务器")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            Section {
+                Text(model.serverURLString)
+                    .font(Theme.listBody)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+            } header: {
+                Text("服务器")
+            } footer: {
+                Text("退出登录后可切换服务器")
             }
 
-            Section("隐私与屏蔽") {
+            Section {
                 let blocked = blockedUsers
                 if blocked.isEmpty {
                     Text("未屏蔽任何联系人")
-                        .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(blocked, id: \.self) { userId in
@@ -102,24 +101,26 @@ struct MeView: View {
                 }
                 if let blockErrorText {
                     Text(blockErrorText)
-                        .font(.caption)
+                        .font(Theme.caption)
                         .foregroundStyle(.red)
                 }
+            } header: {
+                Text("隐私与屏蔽")
+            } footer: {
                 Text("屏蔽后双方都无法向对方发送消息；可在聊天中随时解除。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
-            Section("关于") {
+            Section {
                 LabeledContent("版本", value: Self.version)
                 LabeledContent("协议", value: "Echo 协议 v\(EchoProtocol.version)")
                 LabeledContent("开源许可", value: "MIT")
-                Text("消息与文件在离开本机前加密（Olm / vodozemac + AES-256-GCM），服务器只保存密文。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("身份密钥仅保存在本机，暂不支持多设备与密钥备份；重装或换机后旧会话不可恢复。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            } header: {
+                Text("关于")
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("消息与文件在离开本机前加密（Olm / vodozemac + AES-256-GCM），服务器只保存密文。")
+                    Text("身份密钥仅保存在本机，暂不支持多设备与密钥备份；重装或换机后旧会话不可恢复。")
+                }
             }
 
             Section {

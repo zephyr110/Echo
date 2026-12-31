@@ -12,9 +12,15 @@ struct MessageListView: View {
     @State private var isNearBottom = true
     @State private var newBelowCount = 0
     @State private var trackedPeerId = ""
+    @State private var autoScrolling = false
 
     /// 距底 120pt 内视为「贴底」：贴底时新消息自动滚入视野，否则只累计「N 条新消息」浮钮
     private static let nearBottomThreshold: CGFloat = 120
+
+    private struct LayoutSnapshot: Equatable {
+        var contentHeight: CGFloat
+        var bottomGap: CGFloat
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -35,17 +41,19 @@ struct MessageListView: View {
                                     isLastInGroup: isLast,
                                     onRetry: { retry(message) }
                                 )
+                                // 组间距 8pt，组内沿用 LazyVStack 的 2pt
+                                .padding(.top, isFirst ? 8 : 0)
                             }
                         }
                     }
                     if isTyping {
-                        TypingBubble()
+                        TypingBubble(peerId: peerId, peerName: peerName)
                     }
                     Color.clear
                         .frame(height: 1)
                         .id("bottom")
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -55,6 +63,19 @@ struct MessageListView: View {
             } action: { _, nearBottom in
                 isNearBottom = nearBottom
                 if nearBottom { newBelowCount = 0 }
+            }
+            .onScrollGeometryChange(for: LayoutSnapshot.self) { geometry in
+                LayoutSnapshot(
+                    contentHeight: geometry.contentSize.height,
+                    bottomGap: geometry.contentSize.height - geometry.visibleRect.maxY
+                )
+            } action: { old, new in
+                // 图片等异步内容撑高列表时重新贴底，避免最新消息被挤出视口
+                guard new.contentHeight > old.contentHeight,
+                      old.bottomGap <= Self.nearBottomThreshold,
+                      !autoScrolling else { return }
+                newBelowCount = 0
+                scrollToBottom(proxy, animated: false)
             }
             .onAppear {
                 trackedPeerId = peerId
@@ -110,9 +131,9 @@ struct MessageListView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(Theme.metaSemibold)
                     Text("\(newBelowCount) 条新消息")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(Theme.secondaryMedium)
                 }
                 .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 12)
@@ -135,10 +156,10 @@ struct MessageListView: View {
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(.tertiary)
             Text("开始对话")
-                .font(.headline)
+                .font(Theme.heading)
                 .foregroundStyle(.secondary)
             Text("消息在发送前于本机端到端加密。")
-                .font(.footnote)
+                .font(Theme.secondary)
                 .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity)
@@ -157,6 +178,13 @@ struct MessageListView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        if animated {
+            autoScrolling = true
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                autoScrolling = false
+            }
+        }
         DispatchQueue.main.async {
             if animated {
                 withAnimation(.easeOut(duration: 0.2)) {
@@ -168,21 +196,26 @@ struct MessageListView: View {
         }
     }
 
+    private var peerName: String {
+        engine.contacts.first { $0.id == peerId }?.displayName ?? String(peerId.prefix(8))
+    }
+
     static func buildItems(_ messages: [StoredMessage]) -> [ChatItem] {
         var result: [ChatItem] = []
         let calendar = Calendar.current
         let groupGap: Int64 = 5 * 60 * 1000
-        var previousDay: Int64?
+        let days = messages.map { Int64(calendar.startOfDay(for: Theme.date($0.createdAt)).timeIntervalSince1970 * 1000) }
         for (index, message) in messages.enumerated() {
-            let day = Int64(calendar.startOfDay(for: Theme.date(message.createdAt)).timeIntervalSince1970 * 1000)
-            if day != previousDay {
-                result.append(.day(day))
-                previousDay = day
+            let startsDay = index == 0 || days[index - 1] != days[index]
+            if startsDay {
+                result.append(.day(days[index]))
             }
             let previous = index > 0 ? messages[index - 1] : nil
             let next = index + 1 < messages.count ? messages[index + 1] : nil
-            let isFirst = previous == nil || previous!.direction != message.direction || message.createdAt - previous!.createdAt > groupGap
-            let isLast = next == nil || next!.direction != message.direction || next!.createdAt - message.createdAt > groupGap
+            let nextStartsDay = index + 1 == messages.count || days[index + 1] != days[index]
+            // 跨天双向断组：首条不贴前一天气泡，末条也不该收小角
+            let isFirst = startsDay || previous!.direction != message.direction || message.createdAt - previous!.createdAt > groupGap
+            let isLast = nextStartsDay || next!.direction != message.direction || next!.createdAt - message.createdAt > groupGap
             result.append(.message(message, isFirst: isFirst, isLast: isLast))
         }
         return result
@@ -206,23 +239,28 @@ private struct DayHeader: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.tertiary)
+            .font(Theme.metaMedium)
+            .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
     }
 }
 
 private struct TypingBubble: View {
+    let peerId: String
+    let peerName: String
+
     var body: some View {
-        HStack {
+        HStack(alignment: .top, spacing: 6) {
+            AvatarView(name: peerName, id: peerId, size: 28)
             Text("正在输入…")
-                .font(.system(size: 16))
+                .font(Theme.body)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(Color(uiColor: .systemGray5), in: BubbleShape(direction: .incoming))
-            Spacer(minLength: 60)
+            Spacer(minLength: 40)
         }
         .accessibilityLabel("对方正在输入")
     }

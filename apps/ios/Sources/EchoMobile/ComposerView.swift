@@ -44,7 +44,7 @@ struct ComposerView: View {
                     }
                 } label: {
                     Image(systemName: "plus.circle")
-                        .font(.system(size: 27))
+                        .font(.system(size: 26))
                         .foregroundStyle(.secondary)
                         .frame(width: 34, height: 38)
                         .contentShape(Rectangle())
@@ -65,7 +65,7 @@ struct ComposerView: View {
                 .accessibilityLabel("插入表情")
 
                 TextField("发送消息…", text: $text, axis: .vertical)
-                    .font(.system(size: 16))
+                    .font(Theme.body)
                     .lineLimit(1...6)
                     .focused($focused)
                     .padding(.horizontal, 12)
@@ -78,13 +78,13 @@ struct ComposerView: View {
 
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 30))
+                        .font(.system(size: 28))
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
-                .frame(height: 38)
+                .frame(width: 34, height: 38)
                 .accessibilityLabel("发送")
             }
             .padding(.horizontal, 10)
@@ -146,7 +146,7 @@ struct ComposerView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
         }
-        .font(.caption)
+        .font(Theme.caption)
         .foregroundStyle(.red)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -279,7 +279,7 @@ private struct EmojiPickerSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("常用表情")
-                .font(.caption)
+                .font(Theme.caption)
                 .foregroundStyle(.secondary)
             LazyVGrid(columns: columns, spacing: 6) {
                 ForEach(Self.emojis, id: \.self) { emoji in

@@ -12,14 +12,14 @@ struct MessageBubble: View {
     private var isOutgoing: Bool { message.direction == .outgoing }
 
     var body: some View {
-        HStack {
-            if isOutgoing { Spacer(minLength: 56) }
+        HStack(alignment: .top, spacing: 6) {
+            if isOutgoing { Spacer(minLength: 40) } else { avatar }
             VStack(alignment: isOutgoing ? .trailing : .leading, spacing: 3) {
                 content
                     .foregroundStyle(isOutgoing ? Color.white : Color.primary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(bubbleFill, in: BubbleShape(direction: message.direction))
+                    .background(bubbleFill, in: BubbleShape(direction: message.direction, isLast: isLastInGroup))
                     .contextMenu { bubbleMenu }
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(isOutgoing ? "我" : "对方")：\(message.payload.text ?? message.payload.preview)")
@@ -27,8 +27,30 @@ struct MessageBubble: View {
                     metaRow
                 }
             }
-            if !isOutgoing { Spacer(minLength: 56) }
+            if isOutgoing { avatar } else { Spacer(minLength: 40) }
         }
+    }
+
+    /// 组首在气泡外侧显示头像（28pt），组内其余行留同宽空槽保持气泡对齐
+    @ViewBuilder
+    private var avatar: some View {
+        if isFirstInGroup {
+            if isOutgoing {
+                AvatarView(name: meName, id: engine.me?.id ?? "", size: 28)
+            } else {
+                AvatarView(name: peerName, id: message.peerId, size: 28)
+            }
+        } else {
+            Color.clear.frame(width: 28, height: 28)
+        }
+    }
+
+    private var peerName: String {
+        engine.contacts.first { $0.id == message.peerId }?.displayName ?? String(message.peerId.prefix(8))
+    }
+
+    private var meName: String {
+        engine.me?.displayName ?? "我"
     }
 
     @ViewBuilder
@@ -52,7 +74,7 @@ struct MessageBubble: View {
     private var content: some View {
         if let text = message.payload.text {
             Text(text)
-                .font(.system(size: 16))
+                .font(Theme.body)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let file = message.payload.file {
             if message.payload.kind == "image" {
@@ -62,7 +84,7 @@ struct MessageBubble: View {
             }
         } else {
             Text(message.payload.preview)
-                .font(.system(size: 16))
+                .font(Theme.body)
                 .italic()
                 .opacity(0.85)
         }
@@ -70,7 +92,7 @@ struct MessageBubble: View {
 
     private var bubbleFill: AnyShapeStyle {
         isOutgoing
-            ? AnyShapeStyle(Color.accentColor)
+            ? AnyShapeStyle(Theme.outgoingBubble)
             : AnyShapeStyle(Color(uiColor: .systemGray5))
     }
 
@@ -83,7 +105,7 @@ struct MessageBubble: View {
         HStack(spacing: 5) {
             if isOutgoing { statusRow }
             Text(Theme.time(message.createdAt))
-                .font(.system(size: 11))
+                .font(Theme.meta)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
@@ -101,19 +123,19 @@ struct MessageBubble: View {
                     ProgressView().controlSize(.mini)
                 }
                 Text(isOffline ? "等待连接后发送…" : "发送中…")
-                    .font(.system(size: 11))
+                    .font(Theme.meta)
             }
             .foregroundStyle(isOffline ? Color.orange : Color.secondary)
         case .failed:
             Button(action: onRetry) {
                 Label("发送失败，点按重试", systemImage: "exclamationmark.circle.fill")
-                    .font(.system(size: 11))
+                    .font(Theme.meta)
                     .foregroundStyle(.red)
             }
             .buttonStyle(.plain)
         case .sent:
             Text(message.readAt != nil ? "已读" : "已送达")
-                .font(.system(size: 11))
+                .font(Theme.meta)
                 .foregroundStyle(.secondary)
         case .received:
             EmptyView()
@@ -165,7 +187,7 @@ struct ImageAttachmentView: View {
                         .scaledToFit()
                         .frame(maxWidth: 220, maxHeight: 220)
                 } else {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.radiusMedia, style: .continuous)
                         .fill(Color.primary.opacity(0.08))
                         .frame(width: 180, height: 120)
                         .overlay {
@@ -178,7 +200,7 @@ struct ImageAttachmentView: View {
                         }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedia, style: .continuous))
             .contentShape(Rectangle())
             .onTapGesture {
                 if image != nil { showPreview = true }
@@ -187,7 +209,7 @@ struct ImageAttachmentView: View {
             .accessibilityAddTraits(.isButton)
 
             Text(file.name)
-                .font(.system(size: 12))
+                .font(Theme.caption)
                 .lineLimit(1)
                 .opacity(0.85)
         }
@@ -222,10 +244,10 @@ struct FileAttachmentView: View {
                 .font(.system(size: 16))
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(Theme.listTitle)
                     .lineLimit(1)
                 Text(Theme.byteCount(file.size))
-                    .font(.system(size: 12))
+                    .font(Theme.caption)
                     .opacity(0.8)
             }
             if loading {

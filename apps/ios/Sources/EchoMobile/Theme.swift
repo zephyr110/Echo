@@ -60,18 +60,64 @@ enum Theme {
     static func byteCount(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
+
+    /// 与 macOS 一致的出站气泡：顶部略亮、底部略深的 accent 渐变（白字对比度维持在 accent 附近）
+    static var outgoingBubble: LinearGradient {
+        LinearGradient(
+            colors: [Color.accentColor.mix(with: .white, by: 0.16), Color.accentColor.mix(with: .black, by: 0.08)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
 }
 
-/// 苹果 Messages 风格气泡：连续大圆角 + 靠作者一侧的小圆角
+// MARK: - 设计系统 token（与 macOS 同一套刻度：HIG 语义化字号，4pt 间距栅格）
+
+extension Theme {
+    // 字体
+    static let wordmark = Font.system(size: 30, weight: .bold, design: .rounded)
+    static let title = Font.system(size: 20, weight: .semibold)
+    static let heading = Font.system(size: 17, weight: .semibold)
+    static let rowTitle = Font.system(size: 16, weight: .semibold)
+    static let body = Font.system(size: 16)
+    static let listTitle = Font.system(size: 15, weight: .medium)
+    static let listBody = Font.system(size: 15)
+    static let preview = Font.system(size: 14)
+    static let secondary = Font.system(size: 13)
+    static let secondaryMedium = Font.system(size: 13, weight: .medium)
+    static let caption = Font.system(size: 12)
+    static let captionMedium = Font.system(size: 12, weight: .medium)
+    static let meta = Font.system(size: 11)
+    static let metaMedium = Font.system(size: 11, weight: .medium)
+    static let metaSemibold = Font.system(size: 11, weight: .semibold)
+    static let microSemibold = Font.system(size: 10, weight: .semibold)
+    static let mono = Font.system(size: 15, weight: .medium, design: .monospaced)
+
+    // 圆角
+    static let radiusMedia: CGFloat = 10
+    static let radiusField: CGFloat = 12
+    static let radiusCard: CGFloat = 16
+
+    // 填充
+    static let fillSubtle = Color.primary.opacity(0.06)
+}
+
+/// 苹果 Messages 风格气泡：统一大圆角，仅组末气泡在靠作者一侧收小圆角
 struct BubbleShape: Shape {
     let direction: StoredMessage.Direction
+    var isLast = true
 
     func path(in rect: CGRect) -> Path {
         let large: CGFloat = 18
         let small: CGFloat = 6
-        let radii = direction == .outgoing
-            ? RectangleCornerRadii(topLeading: large, bottomLeading: large, bottomTrailing: small, topTrailing: large)
-            : RectangleCornerRadii(topLeading: large, bottomLeading: small, bottomTrailing: large, topTrailing: large)
+        let radii: RectangleCornerRadii
+        if !isLast {
+            radii = RectangleCornerRadii(topLeading: large, bottomLeading: large, bottomTrailing: large, topTrailing: large)
+        } else if direction == .outgoing {
+            radii = RectangleCornerRadii(topLeading: large, bottomLeading: large, bottomTrailing: small, topTrailing: large)
+        } else {
+            radii = RectangleCornerRadii(topLeading: large, bottomLeading: small, bottomTrailing: large, topTrailing: large)
+        }
         return UnevenRoundedRectangle(cornerRadii: radii, style: .continuous).path(in: rect)
     }
 }
