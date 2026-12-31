@@ -38,7 +38,7 @@ struct AddFriendSheet: View {
                     .padding(.bottom, 8)
                 List {
                     if !trimmed.isEmpty {
-                        Section("搜索结果") {
+                        Section {
                             if let errorText {
                                 Text(errorText)
                                     .font(Theme.caption)
@@ -52,6 +52,8 @@ struct AddFriendSheet: View {
                                     resultRow(user)
                                 }
                             }
+                        } header: {
+                            Text("搜索结果").cardEdgeAligned()
                         }
                     }
                     Section {
@@ -77,9 +79,9 @@ struct AddFriendSheet: View {
                         }
                         .padding(.vertical, 2)
                     } header: {
-                        Text("我的用户名")
+                        Text("我的用户名").cardEdgeAligned()
                     } footer: {
-                        Text("把用户名告诉好友，对方搜索后即可添加你。")
+                        Text("把用户名告诉好友，对方搜索后即可添加你。").cardEdgeAligned()
                     }
                 }
                 .listStyle(.insetGrouped)

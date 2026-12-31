@@ -242,7 +242,7 @@ private struct ServerEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("服务器地址") {
+                Section {
                     TextField("http://127.0.0.1:4000", text: $urlText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -255,6 +255,8 @@ private struct ServerEditorView: View {
                     Text("当前：\(model.serverURLString)")
                         .font(Theme.caption)
                         .foregroundStyle(.secondary)
+                } header: {
+                    Text("服务器地址").cardEdgeAligned()
                 }
             }
             .navigationTitle("服务器")

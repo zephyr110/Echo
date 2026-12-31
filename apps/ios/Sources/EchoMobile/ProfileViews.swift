@@ -59,11 +59,13 @@ struct ProfileEditView: View {
                 .padding(.vertical, 8)
                 .listRowBackground(Color.clear)
             }
-            Section("资料") {
+            Section {
                 TextField("显示名称", text: $displayName)
                 TextField("签名", text: $signature)
+            } header: {
+                Text("资料").cardEdgeAligned()
             }
-            Section("用户名") {
+            Section {
                 HStack {
                     Text("@\(me?.username ?? "")")
                         .textSelection(.enabled)
@@ -76,6 +78,8 @@ struct ProfileEditView: View {
                     .controlSize(.small)
                     .disabled((me?.username ?? "").isEmpty)
                 }
+            } header: {
+                Text("用户名").cardEdgeAligned()
             }
             if let errorText {
                 Text(errorText)
@@ -233,7 +237,7 @@ struct ContactProfileView: View {
                     }
                     .buttonStyle(.plain)
                 } footer: {
-                    Text("备注名只保存在本机，仅自己可见。")
+                    Text("备注名只保存在本机，仅自己可见。").cardEdgeAligned()
                 }
 
                 Section {
@@ -256,9 +260,9 @@ struct ContactProfileView: View {
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("安全码")
+                    Text("安全码").cardEdgeAligned()
                 } footer: {
-                    Text("与对方当面或通过其他可信渠道核对，一致则未被中间人攻击。")
+                    Text("与对方当面或通过其他可信渠道核对，一致则未被中间人攻击。").cardEdgeAligned()
                 }
 
                 Section {
@@ -270,7 +274,7 @@ struct ContactProfileView: View {
                         Text(actionError)
                             .foregroundStyle(.red)
                     } else {
-                        Text("屏蔽后双方都无法向对方发送消息；可在此处随时解除。")
+                        Text("屏蔽后双方都无法向对方发送消息；可在此处随时解除。").cardEdgeAligned()
                     }
                 }
             }
@@ -352,9 +356,9 @@ struct RemarkEditSheet: View {
                         .submitLabel(.done)
                         .onSubmit { save() }
                 } header: {
-                    Text("备注名")
+                    Text("备注名").cardEdgeAligned()
                 } footer: {
-                    Text("备注名只保存在本机，仅自己可见；留空保存可清除。")
+                    Text("备注名只保存在本机，仅自己可见；留空保存可清除。").cardEdgeAligned()
                 }
             }
             .navigationTitle("设置备注名")

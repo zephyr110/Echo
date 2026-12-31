@@ -10,6 +10,8 @@ struct ChatsView: View {
     @State private var messageResults: [StoredMessage] = []
     @State private var showNewChat = false
     @State private var showAddFriend = false
+    @State private var showCreateGroup = false
+    @State private var didApplyDebugHook = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,32 +22,38 @@ struct ChatsView: View {
             List {
                 if isSearching {
                     if !filteredConversations.isEmpty {
-                        Section("会话") {
+                        Section {
                             ForEach(filteredConversations) { summary in
                                 conversationRow(summary)
                             }
+                        } header: {
+                            Text("会话").cardEdgeAligned()
                         }
                     }
                     if !messageResults.isEmpty {
-                        Section("消息") {
+                        Section {
                             ForEach(messageResults) { message in
                                 Button {
                                     openChat(message.peerId)
                                 } label: {
                                     MessageResultRow(
                                         message: message,
-                                        peerName: engine.displayName(for: message.peerId)
+                                        peerName: resultName(for: message)
                                     )
                                 }
                                 .buttonStyle(.plain)
                             }
+                        } header: {
+                            Text("消息").cardEdgeAligned()
                         }
                     }
                 } else {
-                    Section("最近聊天") {
+                    Section {
                         ForEach(filteredConversations) { summary in
                             conversationRow(summary)
                         }
+                    } header: {
+                        Text("最近聊天").cardEdgeAligned()
                     }
                 }
             }
@@ -58,7 +66,7 @@ struct ChatsView: View {
                         ContentUnavailableView {
                             Label("暂无会话", systemImage: "bubble.left.and.bubble.right")
                         } description: {
-                            Text("点右上角「+」新建会话或添加好友")
+                            Text("点右上角「+」新建会话、发起群聊或添加好友")
                         }
                     }
                 }
@@ -73,6 +81,11 @@ struct ChatsView: View {
                         showNewChat = true
                     } label: {
                         Label("新建会话", systemImage: "square.and.pencil")
+                    }
+                    Button {
+                        showCreateGroup = true
+                    } label: {
+                        Label("发起群聊", systemImage: "person.3")
                     }
                     Button {
                         showAddFriend = true
@@ -105,6 +118,17 @@ struct ChatsView: View {
         }
         .sheet(isPresented: $showAddFriend) {
             AddFriendSheet(engine: engine)
+        }
+        .sheet(isPresented: $showCreateGroup) {
+            CreateGroupSheet(engine: engine) { group in
+                showCreateGroup = false
+                openChat(group.id)
+            }
+        }
+        .onAppear {
+            guard !didApplyDebugHook, DebugHooks.openCreateGroup else { return }
+            didApplyDebugHook = true
+            showCreateGroup = true
         }
         .task(id: searchText) {
             let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -145,7 +169,13 @@ struct ChatsView: View {
     }
 
     private func conversationRow(_ summary: ConversationSummary) -> some View {
-        Button {
+        let isGroup = EchoProtocol.isGroupID(summary.peerId)
+        let group = isGroup ? engine.groups.first { $0.id == summary.peerId } : nil
+        let last = summary.lastMessage
+        let lastSender: String? = isGroup && last?.direction == .incoming
+            ? engine.memberName(for: last?.senderId ?? summary.peerId)
+            : nil
+        return Button {
             openChat(summary.peerId)
         } label: {
             ConversationRow(
@@ -154,11 +184,20 @@ struct ChatsView: View {
                 avatar: peer(for: summary.peerId)?.avatar,
                 online: peer(for: summary.peerId)?.online,
                 isTyping: engine.typingPeers.contains(summary.peerId),
-                draft: engine.drafts[summary.peerId]
+                draft: engine.drafts[summary.peerId],
+                groupMembers: group?.members,
+                lastSenderName: lastSender
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    /// 搜索结果里群消息带上发送者（「群名 · 发送者」），私聊不加
+    private func resultName(for message: StoredMessage) -> String {
+        let base = engine.displayName(for: message.peerId)
+        guard EchoProtocol.isGroupID(message.peerId), message.direction == .incoming else { return base }
+        return "\(base) · \(engine.memberName(for: message.senderId ?? message.peerId))"
     }
 
     private var isSearching: Bool {
@@ -189,10 +228,18 @@ private struct ConversationRow: View {
     let online: Bool?
     let isTyping: Bool
     let draft: String?
+    /// 群聊时传成员列表，头像渲染成成员拼图；私聊为 nil
+    var groupMembers: [UserPublic]? = nil
+    /// 群聊 incoming 最后一条的发送者名，预览带「某某：」前缀
+    var lastSenderName: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: name, id: summary.peerId, avatar: avatar, online: online, size: 48)
+            if let groupMembers {
+                GroupAvatarView(members: groupMembers, size: 48)
+            } else {
+                AvatarView(name: name, id: summary.peerId, avatar: avatar, online: online, size: 48)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(name)
@@ -230,7 +277,14 @@ private struct ConversationRow: View {
             return "草稿：" + draft.replacingOccurrences(of: "\n", with: " ")
         }
         guard let last = summary.lastMessage else { return "暂无消息" }
-        let prefix = last.direction == .outgoing ? "我：" : ""
+        let prefix: String
+        if last.direction == .outgoing {
+            prefix = "我："
+        } else if let lastSenderName {
+            prefix = "\(lastSenderName)："
+        } else {
+            prefix = ""
+        }
         return prefix + last.payload.preview
     }
 
@@ -289,6 +343,7 @@ struct NewChatSheet: View {
     var onSelect: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var showAddFriend = false
+    @State private var showCreateGroup = false
 
     var body: some View {
         NavigationStack {
@@ -305,17 +360,21 @@ struct NewChatSheet: View {
                         .buttonStyle(.borderedProminent)
                     }
                 } else {
-                    List(engine.contacts) { contact in
+                    List {
                         Button {
-                            onSelect(contact.id)
+                            showCreateGroup = true
                         } label: {
                             HStack(spacing: 12) {
-                                AvatarView(name: contact.displayName, id: contact.id, avatar: contact.avatar, online: contact.online, size: 44)
+                                Image(systemName: "person.3.fill")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 44, height: 44)
+                                    .background(Color.green, in: RoundedRectangle(cornerRadius: AvatarView.cornerRadius(for: 44), style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(engine.displayName(for: contact.id))
+                                    Text("发起群聊")
                                         .font(Theme.rowTitle)
                                         .foregroundStyle(.primary)
-                                    Text("@\(contact.username)")
+                                    Text("选择联系人创建一个群聊")
                                         .font(Theme.secondary)
                                         .foregroundStyle(.secondary)
                                 }
@@ -325,6 +384,27 @@ struct NewChatSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        ForEach(engine.contacts) { contact in
+                            Button {
+                                onSelect(contact.id)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    AvatarView(name: contact.displayName, id: contact.id, avatar: contact.avatar, online: contact.online, size: 44)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(engine.displayName(for: contact.id))
+                                            .font(Theme.rowTitle)
+                                            .foregroundStyle(.primary)
+                                        Text("@\(contact.username)")
+                                            .font(Theme.secondary)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     .listStyle(.insetGrouped)
                 }
@@ -338,6 +418,11 @@ struct NewChatSheet: View {
             }
             .sheet(isPresented: $showAddFriend) {
                 AddFriendSheet(engine: engine)
+            }
+            .sheet(isPresented: $showCreateGroup) {
+                CreateGroupSheet(engine: engine) { group in
+                    onSelect(group.id)
+                }
             }
         }
     }

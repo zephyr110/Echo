@@ -87,4 +87,83 @@ final class IntegrationTests: ServerTestCase {
         await dave.logout()
         await carol2.logout()
     }
+
+    @MainActor
+    func testGroupChatFanOutRenameLeaveAndRemoveThroughLocalServer() async throws {
+        let server = try await startServer()
+        let alice = try makeEngine(server: server, label: "alice")
+        let bob = try makeEngine(server: server, label: "bob")
+        let carol = try makeEngine(server: server, label: "carol")
+        try await alice.register(username: "alice", password: "secret1", displayName: "Alice")
+        try await bob.register(username: "bob", password: "secret1", displayName: "Bob")
+        try await carol.register(username: "carol", password: "secret1", displayName: "Carol")
+        let aliceId = try XCTUnwrap(alice.me?.id)
+        let bobId = try XCTUnwrap(bob.me?.id)
+        let carolId = try XCTUnwrap(carol.me?.id)
+
+        // 三人不是好友也能建群：keys.fetch 对同群成员放开
+        let group = try await alice.createGroup(name: "周末小聚", memberIds: [bobId, carolId])
+        let gid = group.id
+        XCTAssertTrue(gid.hasPrefix("g_"))
+        XCTAssertEqual(alice.groups.map(\.id), [gid])
+        XCTAssertEqual(alice.displayName(for: gid), "周末小聚")
+        // 刚建、尚无消息的群也要在会话列表里
+        XCTAssertNotNil(alice.conversations.first { $0.peerId == gid })
+        try await waitUntil { bob.groups.contains { $0.id == gid } }
+        try await waitUntil { carol.groups.contains { $0.id == gid } }
+        XCTAssertEqual(bob.conversations.first { $0.peerId == gid }?.unreadCount, 0)
+
+        let text = "GROUP-SECRET-MARKER-11aa 大家好"
+        let sent = try await alice.sendText(text, to: gid)
+        XCTAssertEqual(sent.status, .sent)
+        XCTAssertEqual(alice.messagesByPeer[gid]?.last?.payload.text, text)
+        try await waitUntil { bob.messagesByPeer[gid]?.last?.payload.text == text }
+        try await waitUntil { carol.messagesByPeer[gid]?.last?.payload.text == text }
+        XCTAssertEqual(bob.messagesByPeer[gid]?.last?.senderId, aliceId)
+        XCTAssertEqual(bob.messagesByPeer[gid]?.last?.peerId, gid)
+        XCTAssertEqual(bob.conversations.first { $0.peerId == gid }?.unreadCount, 1)
+
+        // 群内已读只标本地，不发已读回执
+        await bob.markRead(peerId: gid)
+        XCTAssertEqual(bob.conversations.first { $0.peerId == gid }?.unreadCount, 0)
+
+        // 回复：Bob 与 Carol 尚无直接会话，扇出时（回 Alice 用已有 olm 会话，回 Carol 走 prekey）
+        let reply = "GROUP-REPLY-MARKER-22bb 收到"
+        let bobSent = try await bob.sendText(reply, to: gid)
+        XCTAssertEqual(bobSent.status, .sent)
+        try await waitUntil { alice.messagesByPeer[gid]?.last?.payload.text == reply }
+        try await waitUntil { carol.messagesByPeer[gid]?.last?.payload.text == reply }
+        XCTAssertEqual(alice.messagesByPeer[gid]?.last?.senderId, bobId)
+        XCTAssertEqual(carol.messagesByPeer[gid]?.last?.senderId, bobId)
+        XCTAssertEqual(carol.conversations.first { $0.peerId == gid }?.unreadCount, 2)
+
+        let serverBytes = readAllBytes(in: server.dataDir)
+        for marker in [text, reply] {
+            XCTAssertFalse(serverBytes.containsBytes(Data(marker.utf8)), "服务端数据目录泄漏明文: \(marker)")
+        }
+
+        // 普通成员也能改名，成员端同步到新名字
+        try await bob.renameGroup(gid, name: "改名小聚")
+        try await waitUntil { alice.displayName(for: gid) == "改名小聚" }
+        try await waitUntil { alice.groups.first { $0.id == gid }?.name == "改名小聚" }
+
+        // Carol 退群：本地群与消息清掉，其余成员看到少一人
+        try await carol.leaveGroup(gid)
+        XCTAssertTrue(carol.groups.isEmpty)
+        XCTAssertNil(carol.messagesByPeer[gid])
+        XCTAssertFalse(carol.conversations.contains { $0.peerId == gid })
+        try await waitUntil { alice.groups.first { $0.id == gid }?.members.count == 2 }
+        XCTAssertFalse(alice.groups.first { $0.id == gid }?.members.contains { $0.id == carolId } ?? true)
+
+        // 群主把 Bob 移出：Bob 本地群与消息清掉
+        try await alice.removeGroupMember(gid, userId: bobId)
+        try await waitUntil { bob.groups.isEmpty }
+        XCTAssertNil(bob.messagesByPeer[gid])
+        XCTAssertFalse(bob.conversations.contains { $0.peerId == gid })
+        try await waitUntil { alice.groups.first { $0.id == gid }?.members.map(\.id) == [aliceId] }
+
+        await alice.logout()
+        await bob.logout()
+        await carol.logout()
+    }
 }

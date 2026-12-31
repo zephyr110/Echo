@@ -1024,3 +1024,375 @@ async fn reconnecting_replaces_old_connection() {
     let ev = ws2.wait_event("contact.added").await;
     assert_eq!(ev["data"]["user"]["username"], "bob");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_create_send_fanout_and_sync() {
+    let srv = start_server().await;
+    let (alice_token, alice_user) = register(&srv.addr, "alice").await;
+    let (bob_token, bob_user) = register(&srv.addr, "bob").await;
+    let (carol_token, carol_user) = register(&srv.addr, "carol").await;
+    let (dave_token, _) = register(&srv.addr, "dave").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+    let mut bob = WsClient::connect(&srv.addr).await;
+    bob.auth(&bob_token).await;
+    let mut carol = WsClient::connect(&srv.addr).await;
+    carol.auth(&carol_token).await;
+    let mut dave = WsClient::connect(&srv.addr).await;
+    dave.auth(&dave_token).await;
+
+    // 建群不要求互为联系人
+    let created = alice
+        .request_ok(
+            "group.create",
+            json!({"name": "周末小聚", "member_ids": [bob_user["id"], carol_user["id"]]}),
+        )
+        .await;
+    let group = &created["group"];
+    let gid = group["id"].as_str().unwrap().to_string();
+    assert!(gid.starts_with("g_"));
+    assert_eq!(group["name"], "周末小聚");
+    assert_eq!(group["owner_id"], alice_user["id"]);
+    let members = group["members"].as_array().unwrap();
+    assert_eq!(members.len(), 3);
+    assert!(members.iter().all(|m| m["online"] == true));
+
+    // 其他成员收到 group.created，发起人自己只拿回复
+    let ev = bob.wait_event("group.created").await;
+    assert_eq!(ev["data"]["group"]["id"], gid);
+    let ev = carol.wait_event("group.created").await;
+    assert_eq!(ev["data"]["group"]["id"], gid);
+    alice.expect_no_event("group.created", 200).await;
+
+    let list = bob.request_ok("groups.list", json!({})).await;
+    assert_eq!(list["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(list["groups"][0]["id"], gid);
+    let dave_list = dave.request_ok("groups.list", json!({})).await;
+    assert!(dave_list["groups"].as_array().unwrap().is_empty());
+
+    // 扇出：每个成员一个信封
+    let envelopes = json!([
+        {"to": bob_user["id"], "envelope_kind": "prekey", "envelope": "ENV-BOB"},
+        {"to": carol_user["id"], "envelope_kind": "olm", "envelope": "ENV-CAROL"}
+    ]);
+    let sent = alice
+        .request_ok(
+            "group.send",
+            json!({"client_msg_id": "g-1", "group_id": gid, "envelopes": envelopes}),
+        )
+        .await;
+    let msg_id = sent["message_id"].as_i64().unwrap();
+    assert!(msg_id > 0);
+
+    let ev = bob.wait_event("message.new").await;
+    assert_eq!(ev["data"]["group_id"], gid);
+    assert_eq!(ev["data"]["from"], alice_user["id"]);
+    assert_eq!(ev["data"]["envelope"], "ENV-BOB");
+    assert_eq!(ev["data"]["client_msg_id"], "g-1");
+    let ev = carol.wait_event("message.new").await;
+    assert_eq!(ev["data"]["group_id"], gid);
+    assert_eq!(ev["data"]["envelope"], "ENV-CAROL");
+    alice.expect_no_event("message.new", 200).await;
+    dave.expect_no_event("message.new", 200).await;
+
+    // 重发同一 client_msg_id 幂等：不重复推送
+    let dup = alice
+        .request_ok(
+            "group.send",
+            json!({"client_msg_id": "g-1", "group_id": gid, "envelopes": envelopes}),
+        )
+        .await;
+    assert_eq!(dup["message_id"], msg_id);
+    bob.expect_no_event("message.new", 200).await;
+    carol.expect_no_event("message.new", 200).await;
+
+    // sync 带回 group_id，to 是收件人自己
+    let sync = bob
+        .request_ok("sync", json!({"after_id": 0, "limit": 10}))
+        .await;
+    let messages = sync["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], msg_id);
+    assert_eq!(messages[0]["group_id"], gid);
+    assert_eq!(messages[0]["from"], alice_user["id"]);
+    assert_eq!(messages[0]["to"], bob_user["id"]);
+    assert_eq!(messages[0]["envelope"], "ENV-BOB");
+
+    // 普通成员也能改名；发起人没收到的只有自己触发的更新
+    let renamed = bob
+        .request_ok("group.update", json!({"group_id": gid, "name": "周末小聚2"}))
+        .await;
+    assert_eq!(renamed["group"]["name"], "周末小聚2");
+    let ev = alice.wait_event("group.updated").await;
+    assert_eq!(ev["data"]["group"]["name"], "周末小聚2");
+    carol.wait_event("group.updated").await;
+    bob.expect_no_event("group.updated", 200).await;
+
+    // 非成员不能发消息、改名；退群幂等成功
+    let code = dave
+        .request_err(
+            "group.send",
+            json!({"client_msg_id": "g-x", "group_id": gid, "envelopes": [{"to": bob_user["id"], "envelope_kind": "olm", "envelope": "X"}]}),
+        )
+        .await;
+    assert_eq!(code, "NOT_MEMBER");
+    let code = dave
+        .request_err("group.update", json!({"group_id": gid, "name": "nope"}))
+        .await;
+    assert_eq!(code, "NOT_MEMBER");
+    let left = dave
+        .request_ok("group.leave", json!({"group_id": gid}))
+        .await;
+    assert_eq!(left["ok"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_membership_lifecycle() {
+    let srv = start_server().await;
+    let (alice_token, alice_user) = register(&srv.addr, "alice").await;
+    let (bob_token, bob_user) = register(&srv.addr, "bob").await;
+    let (carol_token, carol_user) = register(&srv.addr, "carol").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+    let mut bob = WsClient::connect(&srv.addr).await;
+    bob.auth(&bob_token).await;
+    let mut carol = WsClient::connect(&srv.addr).await;
+    carol.auth(&carol_token).await;
+
+    // 只有自己不能建群
+    let code = alice
+        .request_err(
+            "group.create",
+            json!({"name": "x", "member_ids": [alice_user["id"]]}),
+        )
+        .await;
+    assert_eq!(code, "BAD_REQUEST");
+    let code = alice
+        .request_err(
+            "group.create",
+            json!({"name": "x", "member_ids": ["no-such-user"]}),
+        )
+        .await;
+    assert_eq!(code, "USER_NOT_FOUND");
+
+    let created = alice
+        .request_ok(
+            "group.create",
+            json!({"name": "临时群", "member_ids": [bob_user["id"]]}),
+        )
+        .await;
+    let gid = created["group"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["group"]["members"].as_array().unwrap().len(), 2);
+    bob.wait_event("group.created").await;
+
+    // 加人：新成员和原有成员都收到 group.updated
+    let added = alice
+        .request_ok(
+            "group.add_members",
+            json!({"group_id": gid, "user_ids": [carol_user["id"]]}),
+        )
+        .await;
+    assert_eq!(added["group"]["members"].as_array().unwrap().len(), 3);
+    let ev = bob.wait_event("group.updated").await;
+    assert_eq!(ev["data"]["group"]["members"].as_array().unwrap().len(), 3);
+    let ev = carol.wait_event("group.updated").await;
+    assert_eq!(ev["data"]["group"]["id"], gid);
+    alice.expect_no_event("group.updated", 200).await;
+
+    // 重复加同一人：幂等，不推事件
+    let again = alice
+        .request_ok(
+            "group.add_members",
+            json!({"group_id": gid, "user_ids": [carol_user["id"]]}),
+        )
+        .await;
+    assert_eq!(again["group"]["members"].as_array().unwrap().len(), 3);
+    bob.expect_no_event("group.updated", 200).await;
+
+    // 非群主不能移除成员
+    let code = bob
+        .request_err(
+            "group.remove_members",
+            json!({"group_id": gid, "user_ids": [carol_user["id"]]}),
+        )
+        .await;
+    assert_eq!(code, "FORBIDDEN");
+
+    // 群主移除成员：被移除者收到 group.removed，其余成员收到 group.updated
+    let removed = alice
+        .request_ok(
+            "group.remove_members",
+            json!({"group_id": gid, "user_ids": [carol_user["id"]]}),
+        )
+        .await;
+    assert_eq!(removed["group"]["members"].as_array().unwrap().len(), 2);
+    let ev = carol.wait_event("group.removed").await;
+    assert_eq!(ev["data"]["group_id"], gid);
+    let ev = bob.wait_event("group.updated").await;
+    assert_eq!(ev["data"]["group"]["members"].as_array().unwrap().len(), 2);
+
+    // 被移除后不能发群消息，群列表里也没有了
+    let code = carol
+        .request_err(
+            "group.send",
+            json!({"client_msg_id": "c-1", "group_id": gid, "envelopes": [{"to": bob_user["id"], "envelope_kind": "olm", "envelope": "X"}]}),
+        )
+        .await;
+    assert_eq!(code, "NOT_MEMBER");
+    let list = carol.request_ok("groups.list", json!({})).await;
+    assert!(list["groups"].as_array().unwrap().is_empty());
+
+    // 群主不能移除自己（要用 group.leave）
+    let code = alice
+        .request_err(
+            "group.remove_members",
+            json!({"group_id": gid, "user_ids": [alice_user["id"]]}),
+        )
+        .await;
+    assert_eq!(code, "BAD_REQUEST");
+
+    // 群主退群：群主转移给剩下的成员，自己收到 group.removed
+    alice
+        .request_ok("group.leave", json!({"group_id": gid}))
+        .await;
+    let ev = bob.wait_event("group.updated").await;
+    assert_eq!(ev["data"]["group"]["owner_id"], bob_user["id"]);
+    let ev = alice.wait_event("group.removed").await;
+    assert_eq!(ev["data"]["group_id"], gid);
+    let code = alice
+        .request_err(
+            "group.send",
+            json!({"client_msg_id": "c-2", "group_id": gid, "envelopes": [{"to": bob_user["id"], "envelope_kind": "olm", "envelope": "X"}]}),
+        )
+        .await;
+    assert_eq!(code, "NOT_MEMBER");
+
+    // 最后一人退群：群被删除
+    bob.request_ok("group.leave", json!({"group_id": gid})).await;
+    let ev = bob.wait_event("group.removed").await;
+    assert_eq!(ev["data"]["group_id"], gid);
+    let list = bob.request_ok("groups.list", json!({})).await;
+    assert!(list["groups"].as_array().unwrap().is_empty());
+    let ok = bob.request_ok("group.leave", json!({"group_id": gid})).await;
+    assert_eq!(ok["ok"], true);
+    let code = bob
+        .request_err(
+            "group.send",
+            json!({"client_msg_id": "c-3", "group_id": gid, "envelopes": [{"to": bob_user["id"], "envelope_kind": "olm", "envelope": "X"}]}),
+        )
+        .await;
+    assert_eq!(code, "GROUP_NOT_FOUND");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_members_can_fetch_keys_and_blocked_members_are_skipped() {
+    let srv = start_server().await;
+    let (alice_token, alice_user) = register(&srv.addr, "alice").await;
+    let (bob_token, bob_user) = register(&srv.addr, "bob").await;
+    let (carol_token, carol_user) = register(&srv.addr, "carol").await;
+    let mut alice = WsClient::connect(&srv.addr).await;
+    alice.auth(&alice_token).await;
+    let mut bob = WsClient::connect(&srv.addr).await;
+    bob.auth(&bob_token).await;
+    let mut carol = WsClient::connect(&srv.addr).await;
+    carol.auth(&carol_token).await;
+
+    bob.request_ok(
+        "keys.publish",
+        json!({"identity_key": "bob-ik", "signing_key": "bob-sk", "one_time_keys": ["b1", "b2"]}),
+    )
+    .await;
+    carol
+        .request_ok(
+            "keys.publish",
+            json!({"identity_key": "carol-ik", "signing_key": "carol-sk", "one_time_keys": ["c1", "c2"]}),
+        )
+        .await;
+
+    // 无联系、无共同群：不能取
+    let code = bob
+        .request_err("keys.fetch", json!({"user_id": carol_user["id"]}))
+        .await;
+    assert_eq!(code, "NOT_CONTACT");
+
+    let created = alice
+        .request_ok(
+            "group.create",
+            json!({"name": "三人行", "member_ids": [bob_user["id"], carol_user["id"]]}),
+        )
+        .await;
+    let gid = created["group"]["id"].as_str().unwrap().to_string();
+    bob.wait_event("group.created").await;
+    carol.wait_event("group.created").await;
+
+    // 同群成员（非联系人）之间可以取密钥
+    let bundle = bob
+        .request_ok("keys.fetch", json!({"user_id": carol_user["id"]}))
+        .await;
+    assert_eq!(bundle["identity_key"], "carol-ik");
+    assert_eq!(bundle["one_time_key"], "c1");
+
+    // 屏蔽后：取密钥被拒，群发时该成员被静默跳过
+    alice
+        .request_ok("block.add", json!({"user_id": bob_user["id"]}))
+        .await;
+    let code = alice
+        .request_err("keys.fetch", json!({"user_id": bob_user["id"]}))
+        .await;
+    assert_eq!(code, "BLOCKED");
+
+    let sent = alice
+        .request_ok(
+            "group.send",
+            json!({
+                "client_msg_id": "g-b1",
+                "group_id": gid,
+                "envelopes": [
+                    {"to": bob_user["id"], "envelope_kind": "olm", "envelope": "TO-BOB"},
+                    {"to": carol_user["id"], "envelope_kind": "olm", "envelope": "TO-CAROL"}
+                ]
+            }),
+        )
+        .await;
+    assert!(sent["message_id"].as_i64().unwrap() > 0);
+    let ev = carol.wait_event("message.new").await;
+    assert_eq!(ev["data"]["envelope"], "TO-CAROL");
+    bob.expect_no_event("message.new", 300).await;
+    let sync = bob
+        .request_ok("sync", json!({"after_id": 0, "limit": 10}))
+        .await;
+    assert!(sync["messages"].as_array().unwrap().is_empty());
+
+    // 解屏蔽后验证：任一信封非法 → 整条请求拒绝，合法信封也不能投递一半
+    alice
+        .request_ok("block.remove", json!({"user_id": bob_user["id"]}))
+        .await;
+    let code = alice
+        .request_err(
+            "group.send",
+            json!({
+                "client_msg_id": "g-bad",
+                "group_id": gid,
+                "envelopes": [
+                    {"to": carol_user["id"], "envelope_kind": "olm", "envelope": "OK"},
+                    {"to": "user-outsider", "envelope_kind": "olm", "envelope": "BAD"}
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(code, "BAD_REQUEST");
+    carol.expect_no_event("message.new", 300).await;
+
+    // 信封发给发起人自己也被拒
+    let code = alice
+        .request_err(
+            "group.send",
+            json!({
+                "client_msg_id": "g-self",
+                "group_id": gid,
+                "envelopes": [{"to": alice_user["id"], "envelope_kind": "olm", "envelope": "SELF"}]
+            }),
+        )
+        .await;
+    assert_eq!(code, "BAD_REQUEST");
+}

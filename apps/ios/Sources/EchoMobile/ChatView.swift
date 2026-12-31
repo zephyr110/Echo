@@ -10,6 +10,15 @@ struct ChatView: View {
     @State private var didAutoSend = false
     @State private var isVisible = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+
+    private var isGroup: Bool {
+        EchoProtocol.isGroupID(peerId)
+    }
+
+    private var group: GroupDto? {
+        isGroup ? engine.groups.first { $0.id == peerId } : nil
+    }
 
     private var peer: UserPublic? {
         engine.contacts.first { $0.id == peerId }
@@ -20,16 +29,20 @@ struct ChatView: View {
     }
 
     private var isTyping: Bool {
-        engine.typingPeers.contains(peerId)
+        !isGroup && engine.typingPeers.contains(peerId)
     }
 
     private var isBlocked: Bool {
-        engine.blockedUserIds.contains(peerId)
+        !isGroup && engine.blockedUserIds.contains(peerId)
     }
 
-    /// 标题用备注优先的显示名；已不是联系人时退回「会话」
+    /// 私聊标题用备注优先的显示名，已不是联系人时退回「会话」；群聊标题带人数（参考图「群名 (32)」）
     private var titleName: String {
-        peer == nil ? "会话" : engine.displayName(for: peerId)
+        if isGroup {
+            let name = engine.displayName(for: peerId)
+            return group.map { "\(name) (\($0.members.count))" } ?? name
+        }
+        return peer == nil ? "会话" : engine.displayName(for: peerId)
     }
 
     var body: some View {
@@ -70,8 +83,12 @@ struct ChatView: View {
                     showInfo = true
                 } label: {
                     HStack(spacing: 8) {
-                        // 不展示在线/离线状态，导航栏头像也不叠绿点
-                        AvatarView(name: peer?.displayName ?? "会话", id: peerId, avatar: peer?.avatar, online: nil, size: 36)
+                        // 不展示在线/离线状态，导航栏头像也不叠绿点；群聊用成员拼图头像
+                        if isGroup {
+                            GroupAvatarView(members: group?.members ?? [], size: 36)
+                        } else {
+                            AvatarView(name: peer?.displayName ?? "会话", id: peerId, avatar: peer?.avatar, online: nil, size: 36)
+                        }
                         VStack(alignment: .leading, spacing: 0) {
                             Text(titleName)
                                 .font(Theme.rowTitle)
@@ -86,11 +103,13 @@ struct ChatView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(titleName)\(isTyping ? "，正在输入…" : "")，点按查看资料与安全码")
+                .accessibilityLabel("\(titleName)\(isTyping ? "，正在输入…" : "")，\(isGroup ? "点按查看群聊资料" : "点按查看资料与安全码")")
             }
         }
         .sheet(isPresented: $showInfo) {
-            if let peer {
+            if isGroup {
+                GroupProfileView(engine: engine, groupId: peerId)
+            } else if let peer {
                 ContactProfileView(engine: engine, contact: peer)
             } else {
                 // 已不是联系人（被删好友/对方移除）：给可关闭的说明页，别弹空白 sheet
@@ -107,6 +126,10 @@ struct ChatView: View {
                     }
                 }
             }
+        }
+        .onChange(of: engine.groups) { _, _ in
+            // 退群或被移出后本地群已清掉：自动退回上一页，避免停在已不存在的群会话
+            if isGroup, group == nil { dismiss() }
         }
         .onAppear {
             isVisible = true

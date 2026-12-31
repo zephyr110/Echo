@@ -35,10 +35,12 @@ struct FilesView: View {
     var body: some View {
         List {
             if !items.isEmpty {
-                Section("全部文件（\(items.count)）") {
+                Section {
                     ForEach(items) { item in
                         fileRow(item)
                     }
+                } header: {
+                    Text("全部文件（\(items.count)）").cardEdgeAligned()
                 }
             }
         }

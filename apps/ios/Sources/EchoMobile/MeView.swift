@@ -62,7 +62,7 @@ struct MeView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             } header: {
-                Text("快捷方式")
+                Text("快捷方式").cardEdgeAligned()
             }
 
             Section {
@@ -117,9 +117,9 @@ struct MeView: View {
                     SettingsRow(icon: "info.circle.fill", tint: .gray, title: "关于", value: "v\(Self.version)")
                 }
             } header: {
-                Text("轻工具")
+                Text("轻工具").cardEdgeAligned()
             } footer: {
-                Text("开启「通知预览」时通知会显示消息内容，关闭时仅提示「新消息」。")
+                Text("开启「通知预览」时通知会显示消息内容，关闭时仅提示「新消息」。").cardEdgeAligned()
             }
 
             Section {
@@ -351,7 +351,7 @@ struct BlockedListView: View {
             } footer: {
                 // 空列表时 section 仍会渲染 footer，跑到屏幕顶部很突兀
                 if !blockedIds.isEmpty {
-                    Text("屏蔽后双方都无法向对方发送消息；可在此处随时解除。")
+                    Text("屏蔽后双方都无法向对方发送消息；可在此处随时解除。").cardEdgeAligned()
                 }
             }
         }
@@ -383,6 +383,7 @@ struct AboutView: View {
                     Text("消息与文件在离开本机前加密（Olm / vodozemac + AES-256-GCM），服务器只保存密文。")
                     Text("身份密钥仅保存在本机，暂不支持多设备与密钥备份；重装或换机后旧会话不可恢复。")
                 }
+                .cardEdgeAligned()
             }
         }
         .listStyle(.insetGrouped)

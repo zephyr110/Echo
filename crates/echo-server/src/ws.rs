@@ -232,7 +232,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 continue;
             }
         };
-        let out = if frame.kind == "message.send" && !message_rate.allow() {
+        let is_message = frame.kind == "message.send" || frame.kind == "group.send";
+        let out = if is_message && !message_rate.allow() {
             reply_err(&frame.id, "RATE_LIMITED", "too many messages, slow down")
         } else {
             match handle_command(&state, &uid, &frame) {
@@ -301,6 +302,32 @@ fn parse<T: serde::de::DeserializeOwned>(frame: &ClientFrame) -> Result<T, CmdEr
     serde_json::from_value(frame.data.clone()).map_err(|e| CmdErr::bad(format!("bad data: {e}")))
 }
 
+fn patch_members_online(state: &Arc<AppState>, group: &mut GroupDto) {
+    for m in &mut group.members {
+        m.online = state.is_online(&m.id);
+    }
+}
+
+/// 把群事件推给群内除 `exclude` 外的所有成员
+fn emit_group_event(state: &Arc<AppState>, name: &str, group: &GroupDto, exclude: &str) {
+    let payload = event(name, serde_json::to_value(GroupEvent { group: group.clone() }).unwrap());
+    for m in &group.members {
+        if m.id != exclude {
+            state.send_to_user(&m.id, payload.clone());
+        }
+    }
+}
+
+fn emit_group_removed(state: &Arc<AppState>, user_id: &str, group_id: &str) {
+    let ev = GroupRemovedEvent {
+        group_id: group_id.to_string(),
+    };
+    state.send_to_user(
+        user_id,
+        event("group.removed", serde_json::to_value(ev).unwrap()),
+    );
+}
+
 fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Result<Value, CmdErr> {
     match frame.kind.as_str() {
         "auth" => Err(CmdErr::bad("already authenticated")),
@@ -347,10 +374,13 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                 ));
             }
             let conn = state.db.lock().unwrap();
-            if !db::are_contacts(&conn, uid, &d.user_id).map_err(internal_err)? {
+            // 同群成员之间也要能建 Olm 会话（群消息逐成员扇出需要），所以除了联系人还放行群友
+            if !db::are_contacts(&conn, uid, &d.user_id).map_err(internal_err)?
+                && !db::shares_group(&conn, uid, &d.user_id).map_err(internal_err)?
+            {
                 return Err(CmdErr::new(
                     "NOT_CONTACT",
-                    "you can only fetch keys of contacts",
+                    "you can only fetch keys of contacts or group members",
                 ));
             }
             if db::is_blocked(&conn, uid, &d.user_id).map_err(internal_err)? {
@@ -492,6 +522,7 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                     envelope_kind: &d.envelope_kind,
                     envelope: &d.envelope,
                     created_at: now,
+                    group_id: None,
                 },
             )
             .map_err(internal_err)?;
@@ -503,6 +534,7 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                     envelope_kind: d.envelope_kind.clone(),
                     envelope: d.envelope.clone(),
                     created_at,
+                    group_id: None,
                 };
                 // 持 DB 锁入队，保证同一接收者的事件顺序等于自增 id 顺序
                 state.send_to_user(
@@ -637,6 +669,288 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
             drop(conn);
             user.online = state.is_online(uid);
             Ok(serde_json::to_value(user).unwrap())
+        }
+
+        "group.create" => {
+            let d: GroupCreateData = parse(frame)?;
+            let name = d.name.as_deref().map(str::trim).unwrap_or("");
+            if name.chars().count() > 64 {
+                return Err(CmdErr::bad("group name too long"));
+            }
+            let mut member_ids: Vec<String> = Vec::new();
+            for id in d.member_ids {
+                if id != uid && !member_ids.contains(&id) {
+                    member_ids.push(id);
+                }
+            }
+            if member_ids.is_empty() {
+                return Err(CmdErr::bad("group needs at least one other member"));
+            }
+            if member_ids.len() > 200 {
+                return Err(CmdErr::bad("too many members"));
+            }
+            let now = auth::now_ms();
+            let mut group = {
+                let conn = state.db.lock().unwrap();
+                for id in &member_ids {
+                    if db::find_user_by_id(&conn, id).map_err(internal_err)?.is_none() {
+                        return Err(CmdErr::new("USER_NOT_FOUND", "user not found"));
+                    }
+                }
+                let gid = format!("{}{}", GROUP_ID_PREFIX, uuid::Uuid::new_v4().simple());
+                db::insert_group(&conn, &gid, name, uid, &member_ids, now)
+                    .map_err(internal_err)?;
+                db::group_dto(&conn, &gid)
+                    .map_err(internal_err)?
+                    .expect("group just inserted")
+            };
+            patch_members_online(state, &mut group);
+            emit_group_event(state, "group.created", &group, uid);
+            Ok(serde_json::to_value(GroupReply { group }).unwrap())
+        }
+
+        "groups.list" => {
+            let mut groups = {
+                let conn = state.db.lock().unwrap();
+                db::groups_of_user(&conn, uid).map_err(internal_err)?
+            };
+            for g in &mut groups {
+                patch_members_online(state, g);
+            }
+            Ok(serde_json::to_value(GroupsReply { groups }).unwrap())
+        }
+
+        "group.update" => {
+            let d: GroupUpdateData = parse(frame)?;
+            let name = d.name.trim();
+            if name.is_empty() || name.chars().count() > 64 {
+                return Err(CmdErr::bad("invalid group name"));
+            }
+            let now = auth::now_ms();
+            let mut group = {
+                let conn = state.db.lock().unwrap();
+                if !db::is_group_member(&conn, &d.group_id, uid).map_err(internal_err)? {
+                    return Err(CmdErr::new("NOT_MEMBER", "not a member of this group"));
+                }
+                db::rename_group(&conn, &d.group_id, name, now).map_err(internal_err)?;
+                db::group_dto(&conn, &d.group_id)
+                    .map_err(internal_err)?
+                    .expect("group exists")
+            };
+            patch_members_online(state, &mut group);
+            emit_group_event(state, "group.updated", &group, uid);
+            Ok(serde_json::to_value(GroupReply { group }).unwrap())
+        }
+
+        "group.add_members" => {
+            let d: GroupMembersData = parse(frame)?;
+            let mut user_ids: Vec<String> = Vec::new();
+            for id in d.user_ids {
+                if id != uid && !user_ids.contains(&id) {
+                    user_ids.push(id);
+                }
+            }
+            if user_ids.is_empty() {
+                return Err(CmdErr::bad("no members to add"));
+            }
+            let now = auth::now_ms();
+            let (mut group, added) = {
+                let conn = state.db.lock().unwrap();
+                if !db::is_group_member(&conn, &d.group_id, uid).map_err(internal_err)? {
+                    return Err(CmdErr::new("NOT_MEMBER", "not a member of this group"));
+                }
+                for id in &user_ids {
+                    if db::find_user_by_id(&conn, id).map_err(internal_err)?.is_none() {
+                        return Err(CmdErr::new("USER_NOT_FOUND", "user not found"));
+                    }
+                }
+                let existing = db::group_member_ids(&conn, &d.group_id).map_err(internal_err)?;
+                if existing.len() + user_ids.len() > 200 {
+                    return Err(CmdErr::bad("group is full"));
+                }
+                let added =
+                    db::add_group_members(&conn, &d.group_id, &user_ids, now).map_err(internal_err)?;
+                let group = db::group_dto(&conn, &d.group_id)
+                    .map_err(internal_err)?
+                    .expect("group exists");
+                (group, added)
+            };
+            if added > 0 {
+                patch_members_online(state, &mut group);
+                emit_group_event(state, "group.updated", &group, uid);
+            }
+            Ok(serde_json::to_value(GroupReply { group }).unwrap())
+        }
+
+        "group.remove_members" => {
+            let d: GroupMembersData = parse(frame)?;
+            if d.user_ids.is_empty() {
+                return Err(CmdErr::bad("no members to remove"));
+            }
+            let now = auth::now_ms();
+            let (group, removed) = {
+                let conn = state.db.lock().unwrap();
+                let row = db::find_group(&conn, &d.group_id)
+                    .map_err(internal_err)?
+                    .ok_or_else(|| CmdErr::new("GROUP_NOT_FOUND", "group not found"))?;
+                if row.owner_id != uid {
+                    return Err(CmdErr::new("FORBIDDEN", "only the owner can remove members"));
+                }
+                let mut removed: Vec<String> = Vec::new();
+                for id in &d.user_ids {
+                    if id == uid {
+                        return Err(CmdErr::bad("use group.leave to leave the group"));
+                    }
+                    if db::is_group_member(&conn, &d.group_id, id).map_err(internal_err)? {
+                        db::remove_group_member(&conn, &d.group_id, id, now)
+                            .map_err(internal_err)?;
+                        removed.push(id.clone());
+                    }
+                }
+                if removed.is_empty() {
+                    return Err(CmdErr::new("NOT_MEMBER", "no such member in group"));
+                }
+                let group = db::group_dto(&conn, &d.group_id)
+                    .map_err(internal_err)?
+                    .expect("group exists");
+                (group, removed)
+            };
+            for id in &removed {
+                emit_group_removed(state, id, &d.group_id);
+            }
+            let mut group = group;
+            patch_members_online(state, &mut group);
+            emit_group_event(state, "group.updated", &group, uid);
+            Ok(serde_json::to_value(GroupReply { group }).unwrap())
+        }
+
+        "group.leave" => {
+            let d: GroupIdData = parse(frame)?;
+            let now = auth::now_ms();
+            let outcome = {
+                let conn = state.db.lock().unwrap();
+                let row = match db::find_group(&conn, &d.group_id).map_err(internal_err)? {
+                    Some(r) => r,
+                    None => return Ok(json!({ "ok": true })),
+                };
+                if !db::is_group_member(&conn, &d.group_id, uid).map_err(internal_err)? {
+                    return Ok(json!({ "ok": true }));
+                }
+                let remaining: Vec<String> = db::group_member_ids(&conn, &d.group_id)
+                    .map_err(internal_err)?
+                    .into_iter()
+                    .filter(|m| m != uid)
+                    .collect();
+                if remaining.is_empty() {
+                    db::delete_group(&conn, &d.group_id).map_err(internal_err)?;
+                    Ok(None)
+                } else {
+                    if row.owner_id == uid {
+                        db::set_group_owner(&conn, &d.group_id, &remaining[0], now)
+                            .map_err(internal_err)?;
+                    }
+                    db::remove_group_member(&conn, &d.group_id, uid, now)
+                        .map_err(internal_err)?;
+                    let group = db::group_dto(&conn, &d.group_id)
+                        .map_err(internal_err)?
+                        .expect("group exists");
+                    Ok(Some(group))
+                }
+            }?;
+            if let Some(mut group) = outcome {
+                patch_members_online(state, &mut group);
+                emit_group_event(state, "group.updated", &group, uid);
+            }
+            emit_group_removed(state, uid, &d.group_id);
+            Ok(json!({ "ok": true }))
+        }
+
+        "group.send" => {
+            let d: GroupSendData = parse(frame)?;
+            if d.client_msg_id.is_empty() || d.client_msg_id.len() > 64 {
+                return Err(CmdErr::bad("invalid client_msg_id"));
+            }
+            if d.envelopes.is_empty() {
+                return Err(CmdErr::bad("empty envelopes"));
+            }
+            if d.envelopes.len() > 256 {
+                return Err(CmdErr::bad("too many envelopes"));
+            }
+            for e in &d.envelopes {
+                if e.envelope_kind != "prekey" && e.envelope_kind != "olm" {
+                    return Err(CmdErr::bad("envelope_kind must be prekey or olm"));
+                }
+                if e.envelope.is_empty() {
+                    return Err(CmdErr::bad("empty envelope"));
+                }
+                if e.envelope.len() > MAX_ENVELOPE_BYTES {
+                    return Err(CmdErr::new("PAYLOAD_TOO_LARGE", "envelope too large"));
+                }
+            }
+            let now = auth::now_ms();
+            let conn = state.db.lock().unwrap();
+            if db::find_group(&conn, &d.group_id)
+                .map_err(internal_err)?
+                .is_none()
+            {
+                return Err(CmdErr::new("GROUP_NOT_FOUND", "group not found"));
+            }
+            if !db::is_group_member(&conn, &d.group_id, uid).map_err(internal_err)? {
+                return Err(CmdErr::new("NOT_MEMBER", "not a member of this group"));
+            }
+            let member_ids = db::group_member_ids(&conn, &d.group_id).map_err(internal_err)?;
+            // 先全量校验收件人再落库，否则第二个信封非法时第一个已经投递出去了
+            for e in &d.envelopes {
+                if e.to == uid || !member_ids.contains(&e.to) {
+                    return Err(CmdErr::bad("envelope recipient is not a group member"));
+                }
+            }
+            let mut first_id: Option<i64> = None;
+            let mut created_at = now;
+            for e in &d.envelopes {
+                // 被屏蔽的成员静默跳过，不影响其他成员收消息
+                if db::is_blocked(&conn, uid, &e.to).map_err(internal_err)? {
+                    continue;
+                }
+                let (mid, ts, is_new) = db::insert_message(
+                    &conn,
+                    &db::NewMessage {
+                        client_msg_id: &d.client_msg_id,
+                        conversation_id: &d.group_id,
+                        sender_id: uid,
+                        receiver_id: &e.to,
+                        envelope_kind: &e.envelope_kind,
+                        envelope: &e.envelope,
+                        created_at: now,
+                        group_id: Some(&d.group_id),
+                    },
+                )
+                .map_err(internal_err)?;
+                if first_id.is_none() {
+                    first_id = Some(mid);
+                    created_at = ts;
+                }
+                if is_new {
+                    let ev = NewMessageEvent {
+                        message_id: mid,
+                        client_msg_id: d.client_msg_id.clone(),
+                        from: uid.to_string(),
+                        envelope_kind: e.envelope_kind.clone(),
+                        envelope: e.envelope.clone(),
+                        created_at: ts,
+                        group_id: Some(d.group_id.clone()),
+                    };
+                    state.send_to_user(
+                        &e.to,
+                        event("message.new", serde_json::to_value(ev).unwrap()),
+                    );
+                }
+            }
+            Ok(serde_json::to_value(SendReply {
+                message_id: first_id.unwrap_or(0),
+                created_at,
+            })
+            .unwrap())
         }
 
         other => Err(CmdErr::bad(format!("unknown command: {other}"))),

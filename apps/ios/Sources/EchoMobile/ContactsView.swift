@@ -66,10 +66,12 @@ struct ContactsView: View {
                     .listRowSeparator(.hidden)
                 }
             } else {
-                Section("联系人（\(engine.contacts.count)）") {
+                Section {
                     ForEach(engine.contacts) { contact in
                         contactRow(contact)
                     }
+                } header: {
+                    Text("联系人（\(engine.contacts.count)）").cardEdgeAligned()
                 }
             }
         }

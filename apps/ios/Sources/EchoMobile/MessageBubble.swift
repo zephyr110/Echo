@@ -10,11 +10,35 @@ struct MessageBubble: View {
     let onRetry: () -> Void
 
     private var isOutgoing: Bool { message.direction == .outgoing }
+    private var isGroup: Bool { EchoProtocol.isGroupID(message.peerId) }
+    /// 群聊里 incoming 的真实发送者；私聊即会话对方
+    private var incomingSenderId: String { message.senderId ?? message.peerId }
+
+    private var incomingSenderName: String {
+        isGroup ? engine.memberName(for: incomingSenderId) : engine.displayName(for: message.peerId)
+    }
+
+    private var incomingSenderAvatar: String? {
+        if isGroup {
+            if let member = engine.groups.first(where: { $0.id == message.peerId })?.members.first(where: { $0.id == incomingSenderId }) {
+                return member.avatar
+            }
+            return engine.contacts.first { $0.id == incomingSenderId }?.avatar
+        }
+        return engine.contacts.first { $0.id == message.peerId }?.avatar
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
             if isOutgoing { Spacer(minLength: 40) } else { avatar }
             VStack(alignment: isOutgoing ? .trailing : .leading, spacing: 3) {
+                if isGroup && !isOutgoing && isFirstInGroup {
+                    Text(incomingSenderName)
+                        .font(Theme.meta)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.leading, 4)
+                }
                 content
                     .foregroundStyle(isOutgoing ? Color.white : Color.primary)
                     .padding(.horizontal, 12)
@@ -22,7 +46,7 @@ struct MessageBubble: View {
                     .background(bubbleFill, in: BubbleShape(direction: message.direction, isLast: isLastInGroup))
                     .contextMenu { bubbleMenu }
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(isOutgoing ? "我" : "对方")：\(message.payload.text ?? message.payload.preview)")
+                    .accessibilityLabel("\(isOutgoing ? "我" : incomingSenderName)：\(message.payload.text ?? message.payload.preview)")
                 if isLastInGroup {
                     metaRow
                 }
@@ -38,23 +62,11 @@ struct MessageBubble: View {
             if isOutgoing {
                 AvatarView(name: meName, id: engine.me?.id ?? "", avatar: engine.me?.avatar, size: 32)
             } else {
-                AvatarView(name: peerName, id: message.peerId, avatar: peerAvatar, size: 32)
+                AvatarView(name: incomingSenderName, id: incomingSenderId, avatar: incomingSenderAvatar, size: 32)
             }
         } else {
             Color.clear.frame(width: 32, height: 32)
         }
-    }
-
-    private var peer: UserPublic? {
-        engine.contacts.first { $0.id == message.peerId }
-    }
-
-    private var peerAvatar: String? {
-        peer?.avatar
-    }
-
-    private var peerName: String {
-        engine.displayName(for: message.peerId)
     }
 
     private var meName: String {

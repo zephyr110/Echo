@@ -1,0 +1,1 @@
+{"type":"event","event":"group.created","data":{"group":{"id":"g_6f1e","name":"周末小聚","owner_id":"user-a","members":[{"id":"user-a","username":"alice","display_name":"Alice","online":true},{"id":"user-b","username":"bob","display_name":"Bob","online":false}],"created_at":1767000000000,"updated_at":1767000000000}}}

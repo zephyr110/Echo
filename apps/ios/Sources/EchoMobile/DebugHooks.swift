@@ -121,4 +121,13 @@ enum DebugHooks {
         false
         #endif
     }
+
+    /// 聊天页启动后自动弹出「发起群聊」面板
+    static var openCreateGroup: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "uitestOpenCreateGroup")
+        #else
+        false
+        #endif
+    }
 }

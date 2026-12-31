@@ -218,11 +218,17 @@ struct MessageListView: View {
             let next = index + 1 < messages.count ? messages[index + 1] : nil
             let nextStartsDay = index + 1 == messages.count || days[index + 1] != days[index]
             // 跨天双向断组：首条不贴前一天气泡，末条也不该收小角
-            let isFirst = startsDay || previous!.direction != message.direction || message.createdAt - previous!.createdAt > groupGap
-            let isLast = nextStartsDay || next!.direction != message.direction || next!.createdAt - message.createdAt > groupGap
+            let isFirst = startsDay || Self.senderKey(previous!) != Self.senderKey(message) || message.createdAt - previous!.createdAt > groupGap
+            let isLast = nextStartsDay || Self.senderKey(next!) != Self.senderKey(message) || next!.createdAt - message.createdAt > groupGap
             result.append(.message(message, isFirst: isFirst, isLast: isLast))
         }
         return result
+    }
+
+    /// 气泡组键：方向 + 发送者（群聊里不同成员相邻的消息要断开分组；私聊的 senderId 为空时回退 peerId）
+    static func senderKey(_ message: StoredMessage) -> String {
+        if message.direction == .outgoing { return "out" }
+        return "in:" + (message.senderId ?? message.peerId)
     }
 }
 

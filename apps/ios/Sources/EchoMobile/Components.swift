@@ -52,6 +52,59 @@ struct AvatarView: View {
     private var presenceDot: CGFloat { max(8, (size * 0.25).rounded()) }
 }
 
+/// 群头像：成员头像拼成的圆角方形（≤4 人 2×2，超过 4 人 3×3）；没有成员时回退群图标
+struct GroupAvatarView: View {
+    let members: [UserPublic]
+    var size: CGFloat = 48
+
+    private var columns: Int { members.count > 4 ? 3 : 2 }
+    private var gap: CGFloat { size >= 64 ? 2 : 1 }
+    private var cellSize: CGFloat { (size - gap * CGFloat(columns - 1)) / CGFloat(columns) }
+
+    var body: some View {
+        Group {
+            if members.isEmpty {
+                Color(uiColor: .systemGray5)
+                    .overlay {
+                        Image(systemName: "person.3.fill")
+                            .font(.system(size: size * 0.34, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+            } else {
+                grid
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: AvatarView.cornerRadius(for: size), style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("群聊头像")
+    }
+
+    private var grid: some View {
+        VStack(spacing: gap) {
+            ForEach(0..<columns, id: \.self) { row in
+                HStack(spacing: gap) {
+                    ForEach(0..<columns, id: \.self) { column in
+                        cell(row * columns + column)
+                    }
+                }
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    @ViewBuilder
+    private func cell(_ index: Int) -> some View {
+        if index < members.count {
+            let member = members[index]
+            AvatarView(name: member.displayName, id: member.id, avatar: member.avatar, size: cellSize)
+        } else {
+            Color(uiColor: .systemGray5)
+                .frame(width: cellSize, height: cellSize)
+        }
+    }
+}
+
 /// 头像 data URL → UIImage 解码缓存（列表滚动时避免每次渲染都 base64 解码）
 final class AvatarImageCache {
     static let shared = AvatarImageCache()
@@ -191,6 +244,14 @@ struct RowIcon: View {
             .font(.system(size: 18, weight: .medium))
             .foregroundStyle(tint)
             .frame(width: 26)
+    }
+}
+
+extension View {
+    /// 分组卡上/下的小字（section header/footer）贴齐卡片左缘。
+    /// insetGrouped 默认把它们缩进到行内容处（比卡片左缘多缩 20pt），参考设计里小标题与卡片左缘对齐。
+    func cardEdgeAligned() -> some View {
+        padding(.leading, -20)
     }
 }
 

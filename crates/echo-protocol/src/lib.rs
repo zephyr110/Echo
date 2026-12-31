@@ -24,7 +24,21 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "block.remove",
     "blocks.list",
     "profile.update",
+    "group.create",
+    "group.update",
+    "group.add_members",
+    "group.remove_members",
+    "group.leave",
+    "groups.list",
+    "group.send",
 ];
+
+/// 群 id 前缀：与私聊会话 id（`min:max`）区分开
+pub const GROUP_ID_PREFIX: &str = "g_";
+
+pub fn is_group_id(id: &str) -> bool {
+    id.starts_with(GROUP_ID_PREFIX)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ClientFrame {
@@ -233,6 +247,9 @@ pub struct MessageDto {
     pub created_at: i64,
     #[serde(default)]
     pub read_at: Option<i64>,
+    /// 群消息所属的群 id；私聊为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -249,6 +266,9 @@ pub struct NewMessageEvent {
     pub envelope_kind: String,
     pub envelope: String,
     pub created_at: i64,
+    /// 群消息所属的群 id；私聊为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -323,6 +343,75 @@ pub struct ReadReply {
     pub updated: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupDto {
+    pub id: String,
+    pub name: String,
+    pub owner_id: String,
+    pub members: Vec<UserPublic>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupCreateData {
+    #[serde(default)]
+    pub name: Option<String>,
+    pub member_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupUpdateData {
+    pub group_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupMembersData {
+    pub group_id: String,
+    pub user_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupIdData {
+    pub group_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupReply {
+    pub group: GroupDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupsReply {
+    pub groups: Vec<GroupDto>,
+}
+
+/// 群消息按成员逐个扇出的密文信封（发件人自己那份只存本地）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupEnvelope {
+    pub to: String,
+    pub envelope_kind: String,
+    pub envelope: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupSendData {
+    pub client_msg_id: String,
+    pub group_id: String,
+    pub envelopes: Vec<GroupEnvelope>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupEvent {
+    pub group: GroupDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupRemovedEvent {
+    pub group_id: String,
+}
+
 // Olm 密文内层载荷：只存在于客户端，服务端不可见。
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -374,6 +463,11 @@ mod tests {
                         let d: SendData = serde_json::from_value(frame.data).unwrap();
                         assert!(!d.client_msg_id.is_empty());
                     }
+                    "group.send" => {
+                        let d: GroupSendData = serde_json::from_value(frame.data).unwrap();
+                        assert!(!d.envelopes.is_empty());
+                        assert!(is_group_id(&d.group_id));
+                    }
                     other => panic!("{name}: unexpected command {other}"),
                 }
             } else if name.starts_with("reply_") {
@@ -385,9 +479,19 @@ mod tests {
                 }
             } else if name.starts_with("event_") {
                 let frame = EventFrame::parse(&text).unwrap_or_else(|| panic!("{name}"));
-                assert_eq!(frame.event, "message.new");
-                let d: NewMessageEvent = serde_json::from_value(frame.data).unwrap();
-                assert_eq!(d.message_id, 42);
+                match frame.event.as_str() {
+                    "message.new" => {
+                        let d: NewMessageEvent = serde_json::from_value(frame.data).unwrap();
+                        assert_eq!(d.message_id, 42);
+                        assert!(d.group_id.is_none());
+                    }
+                    "group.created" => {
+                        let d: GroupEvent = serde_json::from_value(frame.data).unwrap();
+                        assert!(!d.group.members.is_empty());
+                        assert!(is_group_id(&d.group.id));
+                    }
+                    other => panic!("{name}: unexpected event {other}"),
+                }
             } else if name.starts_with("payload_") {
                 let p: MessagePayload = serde_json::from_str(&text).unwrap();
                 match p {

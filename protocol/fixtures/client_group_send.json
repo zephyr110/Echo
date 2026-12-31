@@ -1,0 +1,1 @@
+{"id":"5","type":"group.send","data":{"client_msg_id":"g-1","group_id":"g_6f1e","envelopes":[{"to":"user-b","envelope_kind":"prekey","envelope":"AAAA"},{"to":"user-c","envelope_kind":"olm","envelope":"BBBB"}]}}

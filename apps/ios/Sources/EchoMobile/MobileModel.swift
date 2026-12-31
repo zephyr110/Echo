@@ -91,8 +91,20 @@ final class AppModel {
     }
 
     private func presentIncoming(_ message: StoredMessage) {
-        let contacts = engine?.contacts ?? []
-        let name = contacts.first { $0.id == message.peerId }?.displayName ?? "新消息"
+        let name: String
+        if EchoProtocol.isGroupID(message.peerId) {
+            // 群消息标题带「群名 · 发送者」，群还没同步到本地时退回通用称呼
+            if let group = engine?.groups.first(where: { $0.id == message.peerId }) {
+                let groupName = group.name.isEmpty ? "群聊" : group.name
+                let sender = engine?.memberName(for: message.senderId ?? message.peerId) ?? ""
+                name = sender.isEmpty ? groupName : "\(groupName) · \(sender)"
+            } else {
+                name = "群聊消息"
+            }
+        } else {
+            let contacts = engine?.contacts ?? []
+            name = contacts.first { $0.id == message.peerId }?.displayName ?? "新消息"
+        }
         notifications.present(
             message,
             peerName: name,
