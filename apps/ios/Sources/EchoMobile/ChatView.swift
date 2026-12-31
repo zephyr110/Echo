@@ -66,19 +66,15 @@ struct ChatView: View {
                 } label: {
                     HStack(spacing: 8) {
                         // 在线状态已写在副标题，导航栏头像不叠绿点
-                        AvatarView(name: peer?.displayName ?? "会话", id: peerId, online: nil, size: 28)
+                        AvatarView(name: peer?.displayName ?? "会话", id: peerId, online: nil, size: 36)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(peer?.displayName ?? "会话")
                                 .font(Theme.rowTitle)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            HStack(spacing: 3) {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 8))
-                                Text(subtitle)
-                                    .font(Theme.meta)
-                            }
-                            .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
+                            Text(subtitle)
+                                .font(Theme.meta)
+                                .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
                         }
                     }
                 }
@@ -139,7 +135,7 @@ struct ChatView: View {
 
     private var subtitle: String {
         if isTyping { return "正在输入…" }
-        return peer?.online == true ? "在线 · 端到端加密" : "端到端加密"
+        return peer?.online == true ? "在线" : "离线"
     }
 }
 

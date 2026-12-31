@@ -30,7 +30,7 @@ struct ComposerView: View {
                 errorBar(errorText)
             }
             Divider()
-            HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 0) {
                 Menu {
                     Button {
                         showPhotoPicker = true
@@ -43,10 +43,11 @@ struct ComposerView: View {
                         Label("文件", systemImage: "doc")
                     }
                 } label: {
+                    // 三个图标按钮统一 44pt 触控区（HIG 最小目标），图标在框内居中
                     Image(systemName: "plus.circle")
                         .font(.system(size: 26))
                         .foregroundStyle(.secondary)
-                        .frame(width: 34, height: 38)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .tint(.secondary)
@@ -56,39 +57,44 @@ struct ComposerView: View {
                     showEmojiSheet = true
                 } label: {
                     Image(systemName: "face.smiling")
-                        .font(.system(size: 22))
+                        .font(.system(size: 24))
                         .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 38)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ComposerIconButtonStyle())
                 .accessibilityLabel("插入表情")
 
                 TextField("发送消息…", text: $text, axis: .vertical)
                     .font(Theme.body)
                     .lineLimit(1...6)
                     .focused($focused)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    // 与两侧 44pt 按钮同高，单行时图标与文字垂直居中对齐
+                    .frame(minHeight: 44)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
                             .strokeBorder(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5)
                     )
 
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
+                        .font(.system(size: 30))
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .scaleEffect(canSend ? 1 : 0.92)
+                        .animation(.spring(response: 0.28, dampingFraction: 0.7), value: canSend)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ComposerIconButtonStyle())
                 .disabled(!canSend)
-                .frame(width: 34, height: 38)
                 .accessibilityLabel("发送")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
             .background(.bar)
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
@@ -257,6 +263,16 @@ struct ComposerView: View {
 
     private func sendTyping(_ active: Bool) {
         engine.setTyping(active, to: peerId)
+    }
+}
+
+/// 输入栏图标按钮的按压反馈：轻微缩小 + 变淡，松手回弹
+private struct ComposerIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.86 : 1)
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.65), value: configuration.isPressed)
     }
 }
 

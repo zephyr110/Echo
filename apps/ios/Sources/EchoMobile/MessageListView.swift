@@ -158,7 +158,7 @@ struct MessageListView: View {
             Text("开始对话")
                 .font(Theme.heading)
                 .foregroundStyle(.secondary)
-            Text("消息在发送前于本机端到端加密。")
+            Text("发送第一条消息，开始聊天。")
                 .font(Theme.secondary)
                 .foregroundStyle(.tertiary)
         }
@@ -253,7 +253,7 @@ private struct TypingBubble: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
-            AvatarView(name: peerName, id: peerId, size: 28)
+            AvatarView(name: peerName, id: peerId, size: 32)
             Text("正在输入…")
                 .font(Theme.body)
                 .foregroundStyle(.secondary)

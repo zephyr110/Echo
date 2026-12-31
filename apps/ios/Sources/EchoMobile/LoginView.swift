@@ -35,7 +35,7 @@ struct LoginView: View {
                         appIcon
                         Text("Echo")
                             .font(Theme.wordmark)
-                        Text("端到端加密的即时通讯")
+                        Text("简洁的移动即时通讯")
                             .font(Theme.listBody)
                             .foregroundStyle(.secondary)
                     }

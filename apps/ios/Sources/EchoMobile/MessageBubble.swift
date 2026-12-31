@@ -31,17 +31,17 @@ struct MessageBubble: View {
         }
     }
 
-    /// 组首在气泡外侧显示头像（28pt），组内其余行留同宽空槽保持气泡对齐
+    /// 组首在气泡外侧显示头像（32pt），组内其余行留同宽空槽保持气泡对齐
     @ViewBuilder
     private var avatar: some View {
         if isFirstInGroup {
             if isOutgoing {
-                AvatarView(name: meName, id: engine.me?.id ?? "", size: 28)
+                AvatarView(name: meName, id: engine.me?.id ?? "", size: 32)
             } else {
-                AvatarView(name: peerName, id: message.peerId, size: 28)
+                AvatarView(name: peerName, id: message.peerId, size: 32)
             }
         } else {
-            Color.clear.frame(width: 28, height: 28)
+            Color.clear.frame(width: 32, height: 32)
         }
     }
 

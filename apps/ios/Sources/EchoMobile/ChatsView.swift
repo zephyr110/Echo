@@ -41,7 +41,7 @@ struct ChatsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Echo")
+        .navigationTitle("会话")
         .searchable(text: $searchText, prompt: "搜索")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
