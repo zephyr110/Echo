@@ -42,6 +42,8 @@ public struct StoredMessage: Equatable, Sendable, Identifiable {
     public var clientMsgId: String
     public var serverId: Int64?
     public var peerId: String
+    /// 群消息的真实发送者；私聊为 nil（发送者即 peerId / 我）
+    public var senderId: String?
     public var direction: Direction
     public var payload: MessagePayload
     public var status: Status
@@ -58,6 +60,7 @@ public struct StoredMessage: Equatable, Sendable, Identifiable {
         clientMsgId: String,
         serverId: Int64? = nil,
         peerId: String,
+        senderId: String? = nil,
         direction: Direction,
         payload: MessagePayload,
         status: Status = .pending,
@@ -70,6 +73,7 @@ public struct StoredMessage: Equatable, Sendable, Identifiable {
         self.clientMsgId = clientMsgId
         self.serverId = serverId
         self.peerId = peerId
+        self.senderId = senderId
         self.direction = direction
         self.payload = payload
         self.status = status
@@ -89,13 +93,37 @@ public struct ConversationSummary: Equatable, Sendable, Identifiable {
     public var id: String { peerId }
 }
 
+/// 会话级本地偏好：置顶与消息免打扰（只存本机）
+public struct ConversationPrefs: Equatable, Sendable {
+    public var pinned: Set<String> = []
+    public var muted: Set<String> = []
+
+    public init(pinned: Set<String> = [], muted: Set<String> = []) {
+        self.pinned = pinned
+        self.muted = muted
+    }
+}
+
+/// 收藏是消息的本地快照：原会话删除后收藏仍在
+public struct FavoriteItem: Equatable, Sendable, Identifiable {
+    public let clientMsgId: String
+    public let peerId: String
+    public let senderId: String?
+    public let direction: StoredMessage.Direction
+    public let payload: MessagePayload
+    public let createdAt: Int64
+    public let favoritedAt: Int64
+
+    public var id: String { clientMsgId }
+}
+
 /// 本地 SQLite 存储；敏感列（消息载荷、Olm pickle）以 AES-256-GCM 加密后落盘。
 public final class EchoDB: @unchecked Sendable {
     private var handle: OpaquePointer?
     private let key: Data
     private let lock = NSLock()
 
-    private static let messageColumns = "local_id, client_msg_id, server_id, peer_id, direction, payload_enc, status, created_at, read_at, envelope, envelope_kind"
+    private static let messageColumns = "local_id, client_msg_id, server_id, peer_id, direction, payload_enc, status, created_at, read_at, envelope, envelope_kind, sender_id"
 
     public init(path: String, key: Data) throws {
         guard key.count == 32 else { throw DatabaseError(message: "db key must be 32 bytes") }
@@ -171,9 +199,55 @@ public final class EchoDB: @unchecked Sendable {
             text_enc BLOB NOT NULL,
             updated_at INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS groups (
+            group_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS group_members (
+            group_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            username TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            avatar TEXT,
+            signature TEXT,
+            online INTEGER NOT NULL DEFAULT 0,
+            ord INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (group_id, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS identity_keys (
+            user_id TEXT PRIMARY KEY,
+            identity_key TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS conversation_prefs (
+            peer_id TEXT PRIMARY KEY,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            muted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS contact_tags (
+            user_id TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            PRIMARY KEY (user_id, tag)
+        );
+        CREATE TABLE IF NOT EXISTS favorites (
+            client_msg_id TEXT PRIMARY KEY,
+            peer_id TEXT NOT NULL,
+            sender_id TEXT,
+            direction TEXT NOT NULL,
+            payload_enc BLOB NOT NULL,
+            created_at INTEGER NOT NULL,
+            favorited_at INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO identity_keys (user_id, identity_key)
+            SELECT user_id, identity_key FROM contacts
+            WHERE identity_key IS NOT NULL AND identity_key != '';
         """)
         try ensureColumn("messages", "envelope", "TEXT")
         try ensureColumn("messages", "envelope_kind", "TEXT")
+        try ensureColumn("messages", "sender_id", "TEXT")
+        try ensureColumn("contacts", "remark", "TEXT")
         try migratePlaintextDrafts()
     }
 
@@ -388,7 +462,7 @@ public final class EchoDB: @unchecked Sendable {
         defer { lock.unlock() }
         let statement = try prepare("""
         SELECT user_id, username, display_name, avatar, signature, online FROM contacts
-        ORDER BY display_name COLLATE NOCASE, username COLLATE NOCASE
+        ORDER BY COALESCE(NULLIF(remark, ''), display_name) COLLATE NOCASE, username COLLATE NOCASE
         """)
         defer { sqlite3_finalize(statement) }
         var result: [UserPublic] = []
@@ -420,27 +494,24 @@ public final class EchoDB: @unchecked Sendable {
         try stepDone(statement)
     }
 
+    /// 身份密钥单独存表：同群成员不是联系人也需要 TOFU 校验，不能往 contacts 插空白行
     public func setContactIdentityKey(userId: String, identityKey: String) throws {
         lock.lock()
         defer { lock.unlock() }
         let statement = try prepare("""
-        INSERT INTO contacts (user_id, username, display_name, online, identity_key, updated_at)
-        VALUES (?1, '', '', 0, ?2, ?3)
-        ON CONFLICT(user_id) DO UPDATE SET
-            identity_key = excluded.identity_key,
-            updated_at = excluded.updated_at
+        INSERT INTO identity_keys (user_id, identity_key) VALUES (?1, ?2)
+        ON CONFLICT(user_id) DO UPDATE SET identity_key = excluded.identity_key
         """)
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, userId)
         bindText(statement, 2, identityKey)
-        bindInt(statement, 3, nowMillis())
         try stepDone(statement)
     }
 
     public func contactIdentityKey(userId: String) throws -> String? {
         lock.lock()
         defer { lock.unlock() }
-        let statement = try prepare("SELECT identity_key FROM contacts WHERE user_id = ?1")
+        let statement = try prepare("SELECT identity_key FROM identity_keys WHERE user_id = ?1")
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, userId)
         guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
@@ -450,9 +521,108 @@ public final class EchoDB: @unchecked Sendable {
     public func removeContact(userId: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        let statement = try prepare("DELETE FROM contacts WHERE user_id = ?1")
+        for sql in ["DELETE FROM contacts WHERE user_id = ?1", "DELETE FROM contact_tags WHERE user_id = ?1"] {
+            let statement = try prepare(sql)
+            defer { sqlite3_finalize(statement) }
+            bindText(statement, 1, userId)
+            try stepDone(statement)
+        }
+    }
+
+    /// 备注名只存本机（upsertContact 的 ON CONFLICT 不碰 remark 列）；NULL 即无备注
+    public func setContactRemark(userId: String, remark: String?) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("UPDATE contacts SET remark = ?2, updated_at = ?3 WHERE user_id = ?1")
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, userId)
+        bindOptText(statement, 2, remark)
+        bindInt(statement, 3, nowMillis())
+        try stepDone(statement)
+    }
+
+    public func contactRemarks() throws -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("SELECT user_id, remark FROM contacts WHERE remark IS NOT NULL AND remark != ''")
+        defer { sqlite3_finalize(statement) }
+        var result: [String: String] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let id = columnText(statement, 0), let remark = columnText(statement, 1) {
+                result[id] = remark
+            }
+        }
+        return result
+    }
+
+    // MARK: - Contact tags
+
+    /// 联系人标签（只存本机）：user_id → 标签数组，按名称排序
+    public func contactTags() throws -> [String: [String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("SELECT user_id, tag FROM contact_tags ORDER BY user_id, tag")
+        defer { sqlite3_finalize(statement) }
+        var result: [String: [String]] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let userId = columnText(statement, 0), let tag = columnText(statement, 1) else { continue }
+            result[userId, default: []].append(tag)
+        }
+        return result
+    }
+
+    /// 整组覆盖某个联系人的标签
+    public func setContactTags(userId: String, tags: [String]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("BEGIN IMMEDIATE")
+        do {
+            let del = try prepare("DELETE FROM contact_tags WHERE user_id = ?1")
+            bindText(del, 1, userId)
+            try stepDone(del)
+            sqlite3_finalize(del)
+            for tag in Set(tags) {
+                let ins = try prepare("INSERT OR IGNORE INTO contact_tags (user_id, tag) VALUES (?1, ?2)")
+                bindText(ins, 1, userId)
+                bindText(ins, 2, tag)
+                try stepDone(ins)
+                sqlite3_finalize(ins)
+            }
+            try exec("COMMIT")
+        } catch {
+            try? exec("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// 重命名标签；同一联系人已带目标标签时合并去重
+    public func renameTag(from old: String, to new: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("BEGIN IMMEDIATE")
+        do {
+            let copy = try prepare("INSERT OR IGNORE INTO contact_tags (user_id, tag) SELECT user_id, ?2 FROM contact_tags WHERE tag = ?1")
+            bindText(copy, 1, old)
+            bindText(copy, 2, new)
+            try stepDone(copy)
+            sqlite3_finalize(copy)
+            let del = try prepare("DELETE FROM contact_tags WHERE tag = ?1")
+            bindText(del, 1, old)
+            try stepDone(del)
+            sqlite3_finalize(del)
+            try exec("COMMIT")
+        } catch {
+            try? exec("ROLLBACK")
+            throw error
+        }
+    }
+
+    public func deleteTag(_ tag: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("DELETE FROM contact_tags WHERE tag = ?1")
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, tag)
         try stepDone(statement)
     }
 
@@ -473,6 +643,7 @@ public final class EchoDB: @unchecked Sendable {
             clientMsgId: columnText(statement, 1) ?? "",
             serverId: columnOptInt(statement, 2),
             peerId: columnText(statement, 3) ?? "",
+            senderId: columnText(statement, 11),
             direction: StoredMessage.Direction(rawValue: columnText(statement, 4) ?? "in") ?? .incoming,
             payload: payload,
             status: StoredMessage.Status(rawValue: columnText(statement, 6) ?? "received") ?? .received,
@@ -490,8 +661,8 @@ public final class EchoDB: @unchecked Sendable {
         defer { lock.unlock() }
         let blob = try encrypt(EchoJSON.encoder.encode(message.payload))
         let statement = try prepare("""
-        INSERT INTO messages (client_msg_id, server_id, peer_id, direction, payload_enc, status, created_at, read_at, envelope, envelope_kind)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        INSERT INTO messages (client_msg_id, server_id, peer_id, direction, payload_enc, status, created_at, read_at, envelope, envelope_kind, sender_id)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
         ON CONFLICT(client_msg_id) DO UPDATE SET
             server_id = COALESCE(excluded.server_id, messages.server_id),
             payload_enc = excluded.payload_enc,
@@ -499,7 +670,8 @@ public final class EchoDB: @unchecked Sendable {
             created_at = excluded.created_at,
             read_at = COALESCE(excluded.read_at, messages.read_at),
             envelope = COALESCE(excluded.envelope, messages.envelope),
-            envelope_kind = COALESCE(excluded.envelope_kind, messages.envelope_kind)
+            envelope_kind = COALESCE(excluded.envelope_kind, messages.envelope_kind),
+            sender_id = COALESCE(excluded.sender_id, messages.sender_id)
         """)
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, message.clientMsgId)
@@ -512,6 +684,7 @@ public final class EchoDB: @unchecked Sendable {
         bindOptInt(statement, 8, message.readAt)
         bindOptText(statement, 9, message.envelope)
         bindOptText(statement, 10, message.envelopeKind)
+        bindOptText(statement, 11, message.senderId)
         try stepDone(statement)
 
         let lookup = try prepare("SELECT local_id FROM messages WHERE client_msg_id = ?1")
@@ -747,6 +920,185 @@ public final class EchoDB: @unchecked Sendable {
         return result
     }
 
+    // MARK: - Groups
+
+    /// 群与成员整组覆盖写；成员按服务端返回顺序落 ord
+    public func upsertGroup(_ group: GroupDto) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try upsertGroupLocked(group)
+    }
+
+    private func upsertGroupLocked(_ group: GroupDto) throws {
+        let statement = try prepare("""
+        INSERT INTO groups (group_id, name, owner_id, created_at, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT(group_id) DO UPDATE SET
+            name = excluded.name,
+            owner_id = excluded.owner_id,
+            updated_at = excluded.updated_at
+        """)
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, group.id)
+        bindText(statement, 2, group.name)
+        bindText(statement, 3, group.ownerId)
+        bindInt(statement, 4, group.createdAt)
+        bindInt(statement, 5, group.updatedAt)
+        try stepDone(statement)
+
+        let clear = try prepare("DELETE FROM group_members WHERE group_id = ?1")
+        defer { sqlite3_finalize(clear) }
+        bindText(clear, 1, group.id)
+        try stepDone(clear)
+
+        for (index, member) in group.members.enumerated() {
+            try insertGroupMemberLocked(groupId: group.id, member: member, ord: Int64(index))
+        }
+    }
+
+    private func insertGroupMemberLocked(groupId: String, member: UserPublic, ord: Int64) throws {
+        let statement = try prepare("""
+        INSERT INTO group_members (group_id, user_id, username, display_name, avatar, signature, online, ord)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        ON CONFLICT(group_id, user_id) DO UPDATE SET
+            username = excluded.username,
+            display_name = excluded.display_name,
+            avatar = excluded.avatar,
+            signature = excluded.signature,
+            online = excluded.online,
+            ord = excluded.ord
+        """)
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, groupId)
+        bindText(statement, 2, member.id)
+        bindText(statement, 3, member.username)
+        bindText(statement, 4, member.displayName)
+        bindOptText(statement, 5, member.avatar)
+        bindOptText(statement, 6, member.signature)
+        bindInt(statement, 7, member.online ? 1 : 0)
+        bindInt(statement, 8, ord)
+        try stepDone(statement)
+    }
+
+    public func groups() throws -> [GroupDto] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try groupsLocked()
+    }
+
+    private func groupsLocked() throws -> [GroupDto] {
+        let statement = try prepare("""
+        SELECT group_id, name, owner_id, created_at, updated_at FROM groups
+        ORDER BY updated_at DESC, group_id ASC
+        """)
+        defer { sqlite3_finalize(statement) }
+        var rows: [(id: String, name: String, ownerId: String, createdAt: Int64, updatedAt: Int64)] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            rows.append((
+                columnText(statement, 0) ?? "",
+                columnText(statement, 1) ?? "",
+                columnText(statement, 2) ?? "",
+                sqlite3_column_int64(statement, 3),
+                sqlite3_column_int64(statement, 4)
+            ))
+        }
+        return try rows.map { row in
+            GroupDto(
+                id: row.id,
+                name: row.name,
+                ownerId: row.ownerId,
+                members: try groupMembersLocked(groupId: row.id),
+                createdAt: row.createdAt,
+                updatedAt: row.updatedAt
+            )
+        }
+    }
+
+    private func groupMembersLocked(groupId: String) throws -> [UserPublic] {
+        let statement = try prepare("""
+        SELECT user_id, username, display_name, avatar, signature, online FROM group_members
+        WHERE group_id = ?1 ORDER BY ord ASC, user_id ASC
+        """)
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, groupId)
+        var members: [UserPublic] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            members.append(UserPublic(
+                id: columnText(statement, 0) ?? "",
+                username: columnText(statement, 1) ?? "",
+                displayName: columnText(statement, 2) ?? "",
+                avatar: columnText(statement, 3),
+                signature: columnText(statement, 4),
+                online: sqlite3_column_int64(statement, 5) != 0
+            ))
+        }
+        return members
+    }
+
+    public func group(id: String) throws -> GroupDto? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try groupLocked(id: id)
+    }
+
+    private func groupLocked(id: String) throws -> GroupDto? {
+        let statement = try prepare("SELECT group_id, name, owner_id, created_at, updated_at FROM groups WHERE group_id = ?1")
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, id)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return GroupDto(
+            id: columnText(statement, 0) ?? "",
+            name: columnText(statement, 1) ?? "",
+            ownerId: columnText(statement, 2) ?? "",
+            members: try groupMembersLocked(groupId: id),
+            createdAt: sqlite3_column_int64(statement, 3),
+            updatedAt: sqlite3_column_int64(statement, 4)
+        )
+    }
+
+    /// 删群连同本地聊天记录与草稿（退群/被移出后不再显示该会话）
+    public func deleteGroup(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try deleteGroupLocked(id: id)
+    }
+
+    private func deleteGroupLocked(id: String) throws {
+        for sql in [
+            "DELETE FROM group_members WHERE group_id = ?1",
+            "DELETE FROM groups WHERE group_id = ?1",
+            "DELETE FROM messages WHERE peer_id = ?1",
+            "DELETE FROM drafts WHERE peer_id = ?1",
+            "DELETE FROM conversation_prefs WHERE peer_id = ?1",
+        ] {
+            let statement = try prepare(sql)
+            defer { sqlite3_finalize(statement) }
+            bindText(statement, 1, id)
+            try stepDone(statement)
+        }
+    }
+
+    /// 以服务端列表为准：upsert 全部，并把已退出/被移出的群连同消息清掉
+    public func syncGroups(_ groups: [GroupDto]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let keep = Set(groups.map(\.id))
+        var stale: [String] = []
+        let statement = try prepare("SELECT group_id FROM groups")
+        defer { sqlite3_finalize(statement) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let id = columnText(statement, 0), !keep.contains(id) {
+                stale.append(id)
+            }
+        }
+        for id in stale {
+            try deleteGroupLocked(id: id)
+        }
+        for group in groups {
+            try upsertGroupLocked(group)
+        }
+    }
+
     // MARK: - Settings & drafts
 
     public func setting(_ key: String) throws -> String? {
@@ -821,6 +1173,108 @@ public final class EchoDB: @unchecked Sendable {
         }
     }
 
+    // MARK: - Conversation prefs
+
+    public func conversationPrefs() throws -> ConversationPrefs {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("SELECT peer_id, pinned, muted FROM conversation_prefs")
+        defer { sqlite3_finalize(statement) }
+        var prefs = ConversationPrefs()
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let peerId = columnText(statement, 0) else { continue }
+            if sqlite3_column_int64(statement, 1) != 0 { prefs.pinned.insert(peerId) }
+            if sqlite3_column_int64(statement, 2) != 0 { prefs.muted.insert(peerId) }
+        }
+        return prefs
+    }
+
+    public func setPinned(peerId: String, _ pinned: Bool) throws {
+        try updateConversationPref(peerId: peerId, column: "pinned", value: pinned)
+    }
+
+    public func setMuted(peerId: String, _ muted: Bool) throws {
+        try updateConversationPref(peerId: peerId, column: "muted", value: muted)
+    }
+
+    private func updateConversationPref(peerId: String, column: String, value: Bool) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let other = column == "pinned" ? "muted" : "pinned"
+        let upsert = try prepare("""
+        INSERT INTO conversation_prefs (peer_id, \(column), \(other)) VALUES (?1, ?2, 0)
+        ON CONFLICT(peer_id) DO UPDATE SET \(column) = excluded.\(column)
+        """)
+        defer { sqlite3_finalize(upsert) }
+        bindText(upsert, 1, peerId)
+        bindInt(upsert, 2, value ? 1 : 0)
+        try stepDone(upsert)
+        let prune = try prepare("DELETE FROM conversation_prefs WHERE peer_id = ?1 AND pinned = 0 AND muted = 0")
+        defer { sqlite3_finalize(prune) }
+        bindText(prune, 1, peerId)
+        try stepDone(prune)
+    }
+
+    // MARK: - Favorites
+
+    public func addFavorite(_ message: StoredMessage) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let favoritedAt = nowMillis()
+        let blob = try encrypt(EchoJSON.encoder.encode(message.payload))
+        let statement = try prepare("""
+        INSERT INTO favorites (client_msg_id, peer_id, sender_id, direction, payload_enc, created_at, favorited_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        ON CONFLICT(client_msg_id) DO UPDATE SET payload_enc = excluded.payload_enc
+        """)
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, message.clientMsgId)
+        bindText(statement, 2, message.peerId)
+        bindOptText(statement, 3, message.senderId)
+        bindText(statement, 4, message.direction.rawValue)
+        bindBlob(statement, 5, blob)
+        bindInt(statement, 6, message.createdAt)
+        bindInt(statement, 7, favoritedAt)
+        try stepDone(statement)
+    }
+
+    public func removeFavorite(clientMsgId: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("DELETE FROM favorites WHERE client_msg_id = ?1")
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, clientMsgId)
+        try stepDone(statement)
+    }
+
+    public func favorites() throws -> [FavoriteItem] {
+        lock.lock()
+        defer { lock.unlock() }
+        let statement = try prepare("""
+        SELECT client_msg_id, peer_id, sender_id, direction, payload_enc, created_at, favorited_at
+        FROM favorites ORDER BY favorited_at DESC, client_msg_id
+        """)
+        defer { sqlite3_finalize(statement) }
+        var result: [FavoriteItem] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let clientMsgId = columnText(statement, 0),
+                  let peerId = columnText(statement, 1),
+                  let blob = columnBlob(statement, 4),
+                  let data = try? decrypt(blob),
+                  let payload = try? EchoJSON.decoder.decode(MessagePayload.self, from: data) else { continue }
+            result.append(FavoriteItem(
+                clientMsgId: clientMsgId,
+                peerId: peerId,
+                senderId: columnText(statement, 2),
+                direction: StoredMessage.Direction(rawValue: columnText(statement, 3) ?? "in") ?? .incoming,
+                payload: payload,
+                createdAt: sqlite3_column_int64(statement, 5),
+                favoritedAt: sqlite3_column_int64(statement, 6)
+            ))
+        }
+        return result
+    }
+
     /// 登出/凭据失效时清掉账号数据，保留 Olm 身份与设置：同设备重登不换安全码
     public func clearUserData() throws {
         lock.lock()
@@ -830,6 +1284,12 @@ public final class EchoDB: @unchecked Sendable {
         DELETE FROM olm_sessions;
         DELETE FROM contacts;
         DELETE FROM drafts;
+        DELETE FROM groups;
+        DELETE FROM group_members;
+        DELETE FROM identity_keys;
+        DELETE FROM conversation_prefs;
+        DELETE FROM contact_tags;
+        DELETE FROM favorites;
         DELETE FROM settings WHERE key = 'sync_cursor';
         """)
     }
@@ -844,6 +1304,12 @@ public final class EchoDB: @unchecked Sendable {
         DELETE FROM olm_account;
         DELETE FROM contacts;
         DELETE FROM drafts;
+        DELETE FROM groups;
+        DELETE FROM group_members;
+        DELETE FROM identity_keys;
+        DELETE FROM conversation_prefs;
+        DELETE FROM contact_tags;
+        DELETE FROM favorites;
         DELETE FROM settings;
         """)
     }

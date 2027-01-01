@@ -75,11 +75,11 @@ struct ConnectingView: View {
         VStack(spacing: 14) {
             ProgressView()
             Text("正在连接服务器…")
-                .font(.callout)
+                .font(Theme.listBody)
                 .foregroundStyle(.secondary)
             if let error = engine.lastError {
                 Text(error)
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)

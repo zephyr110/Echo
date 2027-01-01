@@ -11,6 +11,7 @@ public enum EngineError: Error, LocalizedError, Equatable {
     case attachmentTooLarge
     case invalidFileId
     case insecureServerURL
+    case groupNotFound
 
     public var errorDescription: String? {
         switch self {
@@ -22,6 +23,7 @@ public enum EngineError: Error, LocalizedError, Equatable {
         case .attachmentTooLarge: return "文件超过 25 MB 上限"
         case .invalidFileId: return "附件标识无效"
         case .insecureServerURL: return "远程服务器必须使用 https://"
+        case .groupNotFound: return "群聊不存在或已退出"
         }
     }
 }
@@ -69,6 +71,7 @@ public final class ChatEngine {
     public private(set) var phase: Phase = .loggedOut
     public private(set) var me: UserPublic?
     public private(set) var contacts: [UserPublic] = []
+    public private(set) var groups: [GroupDto] = []
     public private(set) var conversations: [ConversationSummary] = []
     public private(set) var messagesByPeer: [String: [StoredMessage]] = [:]
     public private(set) var typingPeers: Set<String> = []
@@ -77,6 +80,15 @@ public final class ChatEngine {
     public private(set) var blockedUserIds: Set<String> = []
     /// peerId → 草稿文本（侧栏会话行显示「草稿：」）
     public private(set) var drafts: [String: String] = [:]
+    /// peerId → 本地备注名（只存本机，不上传服务器）
+    public private(set) var contactRemarks: [String: String] = [:]
+    /// 置顶 / 免打扰会话（只存本机）
+    public private(set) var pinnedPeerIds: Set<String> = []
+    public private(set) var mutedPeerIds: Set<String> = []
+    /// 联系人标签（只存本机）：user_id → 标签数组
+    public private(set) var contactTags: [String: [String]] = [:]
+    /// 收藏的消息快照（新的在前）
+    public private(set) var favorites: [FavoriteItem] = []
     public private(set) var lastError: String?
     public var activePeerID: String?
     /// 入站新消息落库后回调（本地通知用）
@@ -192,12 +204,18 @@ public final class ChatEngine {
         try? db.clearUserData()
         me = nil
         contacts = []
+        groups = []
         conversations = []
         messagesByPeer = [:]
         typingPeers = []
         identityWarnings = [:]
         blockedUserIds = []
         drafts = [:]
+        contactRemarks = [:]
+        pinnedPeerIds = []
+        mutedPeerIds = []
+        contactTags = [:]
+        favorites = []
         clearAttachmentCache()
         activePeerID = nil
         lastError = nil
@@ -249,8 +267,14 @@ public final class ChatEngine {
                 identityWarnings = [:]
                 blockedUserIds = []
                 drafts = [:]
+                contactRemarks = [:]
+                pinnedPeerIds = []
+                mutedPeerIds = []
+                contactTags = [:]
+                favorites = []
                 messagesByPeer = [:]
                 conversations = []
+                groups = []
             }
             try db.setSetting("owner_user_id", authOk.user.id)
             me = authOk.user
@@ -258,6 +282,8 @@ public final class ChatEngine {
                 try db.upsertContact(contact)
             }
             let otkCount = try await publishKeys()
+            try ensureCurrent(generation)
+            try await refreshGroups()
             try ensureCurrent(generation)
             try await syncAll()
             try ensureCurrent(generation)
@@ -393,27 +419,29 @@ public final class ChatEngine {
         if try db.messageExists(serverId: dto.id) { return }
         let clientMsgId = dto.clientMsgId ?? "srv-\(dto.id)"
         if try db.messageExists(clientMsgId: clientMsgId) { return }
-        let peerId = dto.from
+        // 群聊会话以群 id 为 peerId，Olm 会话仍按发送者逐对建立；私聊两者相同
+        let senderId = dto.from
+        let peerId = dto.groupId ?? dto.from
         let payload: MessagePayload
         do {
             if dto.envelopeKind == "prekey" {
-                if let session = try db.loadSession(peerId: peerId),
+                if let session = try db.loadSession(peerId: senderId),
                    let decrypted = try? crypto.decrypt(sessionPickle: session, envelope: dto.envelope) {
-                    try db.saveSession(peerId: peerId, pickle: decrypted.sessionPickle)
+                    try db.saveSession(peerId: senderId, pickle: decrypted.sessionPickle)
                     payload = try decodePayload(decrypted.plaintext)
                 } else {
-                    let inbound = try await decryptInboundPrekey(peerId: peerId, envelope: dto.envelope)
+                    let inbound = try await decryptInboundPrekey(peerId: senderId, envelope: dto.envelope)
                     let current = try loadOrCreateAccount()
                     let updated = StoredAccount(identityKey: current.identityKey, signingKey: current.signingKey, pickle: inbound.accountPickle)
                     try db.saveAccount(updated)
                     account = updated
-                    try db.saveSession(peerId: peerId, pickle: inbound.sessionPickle)
+                    try db.saveSession(peerId: senderId, pickle: inbound.sessionPickle)
                     payload = try decodePayload(inbound.plaintext)
                 }
             } else {
-                guard let session = try db.loadSession(peerId: peerId) else { throw EngineError.noSession }
+                guard let session = try db.loadSession(peerId: senderId) else { throw EngineError.noSession }
                 let decrypted = try crypto.decrypt(sessionPickle: session, envelope: dto.envelope)
-                try db.saveSession(peerId: peerId, pickle: decrypted.sessionPickle)
+                try db.saveSession(peerId: senderId, pickle: decrypted.sessionPickle)
                 payload = try decodePayload(decrypted.plaintext)
             }
         } catch {
@@ -423,6 +451,7 @@ public final class ChatEngine {
             clientMsgId: clientMsgId,
             serverId: dto.id,
             peerId: peerId,
+            senderId: senderId,
             direction: .incoming,
             payload: payload,
             status: .received,
@@ -507,6 +536,9 @@ public final class ChatEngine {
     /// 乐观发送：先落库 pending，再加密发送并把信封存回该行；失败标 failed 可 resend（client_msg_id 幂等）。
     @discardableResult
     public func send(payload: MessagePayload, to peerId: String) async throws -> StoredMessage {
+        if EchoProtocol.isGroupID(peerId) {
+            return try await sendGroup(payload: payload, to: peerId)
+        }
         let client = try requireWS()
         let clientMsgId = UUID().uuidString.lowercased()
         let pending = StoredMessage(
@@ -546,6 +578,70 @@ public final class ChatEngine {
         return try db.message(clientMsgId: clientMsgId) ?? pending
     }
 
+    /// 群聊乐观发送：逐成员 Olm 扇出后一次 group.send；pending 落库与私聊一致
+    @discardableResult
+    private func sendGroup(payload: MessagePayload, to groupId: String) async throws -> StoredMessage {
+        let clientMsgId = UUID().uuidString.lowercased()
+        let pending = StoredMessage(
+            clientMsgId: clientMsgId,
+            peerId: groupId,
+            direction: .outgoing,
+            payload: payload,
+            status: .pending,
+            createdAt: nowMillis()
+        )
+        _ = try db.insertMessage(pending)
+        refreshFromDB()
+        do {
+            let sent = try await deliverGroup(clientMsgId: clientMsgId, groupId: groupId, payload: payload)
+            try db.updateMessage(clientMsgId: clientMsgId, status: .sent, serverId: sent.messageId > 0 ? sent.messageId : nil, createdAt: sent.createdAt)
+        } catch {
+            if Self.isConnectivityError(error) {
+                // 断线不判失败：留在 pending，重连后由 flushPendingOutgoing 按序补发
+                refreshFromDB()
+                return try db.message(clientMsgId: clientMsgId) ?? pending
+            }
+            try? db.updateMessage(clientMsgId: clientMsgId, status: .failed, serverId: nil, createdAt: nil)
+            refreshFromDB()
+            lastError = error.localizedDescription
+            throw error
+        }
+        refreshFromDB()
+        return try db.message(clientMsgId: clientMsgId) ?? pending
+    }
+
+    /// 把明文逐个成员加密成信封并调用 group.send；单个成员加密失败跳过，全失败才报错
+    private func deliverGroup(clientMsgId: String, groupId: String, payload: MessagePayload) async throws -> SendReply {
+        let client = try requireWS()
+        guard let me else { throw EngineError.notAuthenticated }
+        guard let group = try db.group(id: groupId) else { throw EngineError.groupNotFound }
+        var envelopes: [GroupEnvelope] = []
+        var lastFailure: Error?
+        for member in group.members where member.id != me.id {
+            do {
+                let encrypted = try await encryptForPeer(peerId: member.id, payload: payload)
+                envelopes.append(GroupEnvelope(to: member.id, envelopeKind: encrypted.kind, envelope: encrypted.envelope))
+            } catch {
+                lastFailure = error
+            }
+        }
+        guard !envelopes.isEmpty else {
+            throw lastFailure ?? EngineError.noSession
+        }
+        let data = try await client.request("group.send", [
+            "client_msg_id": .string(clientMsgId),
+            "group_id": .string(groupId),
+            "envelopes": .array(envelopes.map { envelope in
+                .object([
+                    "to": .string(envelope.to),
+                    "envelope_kind": .string(envelope.envelopeKind),
+                    "envelope": .string(envelope.envelope),
+                ])
+            }),
+        ])
+        return try decode(SendReply.self, from: data)
+    }
+
     public func resend(clientMsgId: String) async throws {
         let client = try requireWS()
         guard let message = try db.message(clientMsgId: clientMsgId), message.direction == .outgoing else {
@@ -555,21 +651,27 @@ public final class ChatEngine {
         try db.updateMessage(clientMsgId: clientMsgId, status: .pending, serverId: nil, createdAt: nil)
         refreshFromDB()
         do {
-            let encrypted: (envelope: String, kind: String)
-            if let envelope = message.envelope, let kind = message.envelopeKind {
-                encrypted = (envelope, kind)
+            let sent: SendReply
+            if EchoProtocol.isGroupID(message.peerId) {
+                // 群消息不存单份信封：重发时重新扇出（服务端按 (sender, client_msg_id, receiver) 幂等，已入库的信封不会被覆盖）
+                sent = try await deliverGroup(clientMsgId: clientMsgId, groupId: message.peerId, payload: message.payload)
             } else {
-                encrypted = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
-                try db.setOutgoingEnvelope(clientMsgId: clientMsgId, envelope: encrypted.envelope, envelopeKind: encrypted.kind)
+                let encrypted: (envelope: String, kind: String)
+                if let envelope = message.envelope, let kind = message.envelopeKind {
+                    encrypted = (envelope, kind)
+                } else {
+                    encrypted = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
+                    try db.setOutgoingEnvelope(clientMsgId: clientMsgId, envelope: encrypted.envelope, envelopeKind: encrypted.kind)
+                }
+                let reply = try await client.request("message.send", [
+                    "client_msg_id": .string(clientMsgId),
+                    "to": .string(message.peerId),
+                    "envelope_kind": .string(encrypted.kind),
+                    "envelope": .string(encrypted.envelope),
+                ])
+                sent = try decode(SendReply.self, from: reply)
             }
-            let reply = try await client.request("message.send", [
-                "client_msg_id": .string(clientMsgId),
-                "to": .string(message.peerId),
-                "envelope_kind": .string(encrypted.kind),
-                "envelope": .string(encrypted.envelope),
-            ])
-            let sent = try decode(SendReply.self, from: reply)
-            try db.updateMessage(clientMsgId: clientMsgId, status: .sent, serverId: sent.messageId, createdAt: sent.createdAt)
+            try db.updateMessage(clientMsgId: clientMsgId, status: .sent, serverId: sent.messageId > 0 ? sent.messageId : nil, createdAt: sent.createdAt)
         } catch {
             if Self.isConnectivityError(error) {
                 // 断线重试同样转为排队，重连后按序补发
@@ -607,22 +709,27 @@ public final class ChatEngine {
             if changed { refreshFromDB() }
         }
         for message in pending {
-            let envelope: (envelope: String, kind: String)
-            if let stored = message.envelope, let kind = message.envelopeKind {
-                envelope = (stored, kind)
-            } else {
-                envelope = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
-                try db.setOutgoingEnvelope(clientMsgId: message.clientMsgId, envelope: envelope.envelope, envelopeKind: envelope.kind)
-            }
             do {
-                let reply = try await client.request("message.send", [
-                    "client_msg_id": .string(message.clientMsgId),
-                    "to": .string(message.peerId),
-                    "envelope_kind": .string(envelope.kind),
-                    "envelope": .string(envelope.envelope),
-                ])
-                let sent = try decode(SendReply.self, from: reply)
-                try db.updateMessage(clientMsgId: message.clientMsgId, status: .sent, serverId: sent.messageId, createdAt: sent.createdAt)
+                let sent: SendReply
+                if EchoProtocol.isGroupID(message.peerId) {
+                    sent = try await deliverGroup(clientMsgId: message.clientMsgId, groupId: message.peerId, payload: message.payload)
+                } else {
+                    let envelope: (envelope: String, kind: String)
+                    if let stored = message.envelope, let kind = message.envelopeKind {
+                        envelope = (stored, kind)
+                    } else {
+                        envelope = try await encryptForPeer(peerId: message.peerId, payload: message.payload)
+                        try db.setOutgoingEnvelope(clientMsgId: message.clientMsgId, envelope: envelope.envelope, envelopeKind: envelope.kind)
+                    }
+                    let reply = try await client.request("message.send", [
+                        "client_msg_id": .string(message.clientMsgId),
+                        "to": .string(message.peerId),
+                        "envelope_kind": .string(envelope.kind),
+                        "envelope": .string(envelope.envelope),
+                    ])
+                    sent = try decode(SendReply.self, from: reply)
+                }
+                try db.updateMessage(clientMsgId: message.clientMsgId, status: .sent, serverId: sent.messageId > 0 ? sent.messageId : nil, createdAt: sent.createdAt)
                 changed = true
             } catch {
                 if Self.isConnectivityError(error) { throw error }
@@ -650,6 +757,8 @@ public final class ChatEngine {
             guard let upTo = try db.unreadMaxServerId(peerId: peerId) else { return }
             _ = try db.markIncomingRead(peerId: peerId, upToServerId: upTo, now: nowMillis())
             refreshFromDB()
+            // 群聊暂不支持已读回执：只做本地已读
+            guard !EchoProtocol.isGroupID(peerId) else { return }
             _ = try? await ws?.request("message.read", [
                 "conversation_id": .string(ConversationID.make(me.id, peerId)),
                 "up_to_id": .number(Double(upTo)),
@@ -660,7 +769,8 @@ public final class ChatEngine {
     }
 
     public func setTyping(_ active: Bool, to peerId: String) {
-        guard let ws else { return }
+        // 群聊暂不支持输入中提示
+        guard !EchoProtocol.isGroupID(peerId), let ws else { return }
         Task { await ws.post("typing", ["to": .string(peerId), "active": .bool(active)]) }
     }
 
@@ -801,6 +911,67 @@ public final class ChatEngine {
         (try? db.searchMessages(query: query)) ?? []
     }
 
+    // MARK: - 置顶 / 免打扰 / 标签 / 收藏（只存本机）
+
+    public func isPinned(_ peerId: String) -> Bool { pinnedPeerIds.contains(peerId) }
+    public func isMuted(_ peerId: String) -> Bool { mutedPeerIds.contains(peerId) }
+
+    public func setPinned(_ pinned: Bool, for peerId: String) {
+        try? db.setPinned(peerId: peerId, pinned)
+        refreshFromDB()
+    }
+
+    public func setMuted(_ muted: Bool, for peerId: String) {
+        try? db.setMuted(peerId: peerId, muted)
+        refreshFromDB()
+    }
+
+    /// 标签 → 人数（只统计仍是联系人的用户），按名称排序
+    public var tagCounts: [(name: String, count: Int)] {
+        let contactIds = Set(contacts.map(\.id))
+        var counts: [String: Int] = [:]
+        for (userId, tags) in contactTags where contactIds.contains(userId) {
+            for tag in tags { counts[tag, default: 0] += 1 }
+        }
+        return counts
+            .map { (name: $0.key, count: $0.value) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    public func setContactTags(_ tags: [String], for userId: String) {
+        let cleaned = tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        try? db.setContactTags(userId: userId, tags: cleaned)
+        refreshFromDB()
+    }
+
+    public func renameTag(_ old: String, to new: String) {
+        let cleaned = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != old else { return }
+        try? db.renameTag(from: old, to: cleaned)
+        refreshFromDB()
+    }
+
+    public func deleteTag(_ name: String) {
+        try? db.deleteTag(name)
+        refreshFromDB()
+    }
+
+    public func isFavorited(_ clientMsgId: String) -> Bool {
+        favorites.contains { $0.clientMsgId == clientMsgId }
+    }
+
+    public func favorite(_ message: StoredMessage) {
+        try? db.addFavorite(message)
+        favorites = (try? db.favorites()) ?? []
+    }
+
+    public func unfavorite(clientMsgId: String) {
+        try? db.removeFavorite(clientMsgId: clientMsgId)
+        favorites = (try? db.favorites()) ?? []
+    }
+
     // MARK: - 联系人 / 资料
 
     @discardableResult
@@ -832,6 +1003,106 @@ public final class ChatEngine {
         return try decode(UsersReply.self, from: data).users
     }
 
+    /// 设置或清除联系人备注名（只影响本机显示；空白串等同清除）
+    public func setContactRemark(_ remark: String?, for userId: String) {
+        let trimmed = remark?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        try? db.setContactRemark(userId: userId, remark: trimmed.isEmpty ? nil : trimmed)
+        refreshFromDB()
+    }
+
+    /// 会话显示名：群聊取群名，私聊备注名优先、其次联系人昵称；未知会话回退 id 前缀
+    public func displayName(for peerId: String) -> String {
+        if let group = groups.first(where: { $0.id == peerId }) {
+            return group.name.isEmpty ? "群聊" : group.name
+        }
+        if let remark = contactRemarks[peerId], !remark.isEmpty { return remark }
+        if let contact = contacts.first(where: { $0.id == peerId }) { return contact.displayName }
+        return String(peerId.prefix(8))
+    }
+
+    /// 群内发言者显示名：备注名 → 联系人昵称 → 群成员昵称 → id 前缀
+    public func memberName(for userId: String) -> String {
+        if let remark = contactRemarks[userId], !remark.isEmpty { return remark }
+        if let contact = contacts.first(where: { $0.id == userId }) { return contact.displayName }
+        for group in groups {
+            if let member = group.members.first(where: { $0.id == userId }), !member.displayName.isEmpty {
+                return member.displayName
+            }
+        }
+        return String(userId.prefix(8))
+    }
+
+    // MARK: - 群聊
+
+    /// 服务端回「unknown command」：新版客户端连旧版服务端时该命令不存在
+    static func isUnknownCommand(_ error: Error) -> Bool {
+        guard case WSClientError.server(let code, let message) = error else { return false }
+        return code == "BAD_REQUEST" && message.hasPrefix("unknown command")
+    }
+
+    public func refreshGroups() async throws {
+        do {
+            let data = try await requireWS().request("groups.list")
+            let reply = try decode(GroupsReply.self, from: data)
+            try db.syncGroups(reply.groups)
+            refreshFromDB()
+        } catch {
+            // 旧版服务端没有群聊命令：跳过群同步，别让整条连接卡进重连循环
+            if !Self.isUnknownCommand(error) { throw error }
+        }
+    }
+
+    @discardableResult
+    public func createGroup(name: String?, memberIds: [String]) async throws -> GroupDto {
+        var payload: [String: JSONValue] = ["member_ids": .array(memberIds.map { .string($0) })]
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty {
+            payload["name"] = .string(trimmed)
+        }
+        let data = try await requireWS().request("group.create", payload)
+        let group = try decode(GroupReply.self, from: data).group
+        try db.upsertGroup(group)
+        refreshFromDB()
+        return group
+    }
+
+    public func renameGroup(_ groupId: String, name: String) async throws {
+        let data = try await requireWS().request("group.update", [
+            "group_id": .string(groupId),
+            "name": .string(name),
+        ])
+        let group = try decode(GroupReply.self, from: data).group
+        try db.upsertGroup(group)
+        refreshFromDB()
+    }
+
+    public func addGroupMembers(_ groupId: String, userIds: [String]) async throws {
+        let data = try await requireWS().request("group.add_members", [
+            "group_id": .string(groupId),
+            "user_ids": .array(userIds.map { .string($0) }),
+        ])
+        let group = try decode(GroupReply.self, from: data).group
+        try db.upsertGroup(group)
+        refreshFromDB()
+    }
+
+    public func removeGroupMember(_ groupId: String, userId: String) async throws {
+        let data = try await requireWS().request("group.remove_members", [
+            "group_id": .string(groupId),
+            "user_ids": .array([.string(userId)]),
+        ])
+        let group = try decode(GroupReply.self, from: data).group
+        try db.upsertGroup(group)
+        refreshFromDB()
+    }
+
+    public func leaveGroup(_ groupId: String) async throws {
+        _ = try await requireWS().request("group.leave", ["group_id": .string(groupId)])
+        try db.deleteGroup(id: groupId)
+        if activePeerID == groupId { activePeerID = nil }
+        refreshFromDB()
+    }
+
     @discardableResult
     public func updateProfile(displayName: String?, avatar: String?, signature: String?) async throws -> UserPublic {
         var data: [String: JSONValue] = [:]
@@ -859,7 +1130,8 @@ public final class ChatEngine {
                 envelopeKind: newMessage.envelopeKind,
                 envelope: newMessage.envelope,
                 createdAt: newMessage.createdAt,
-                readAt: nil
+                readAt: nil,
+                groupId: newMessage.groupId
             )
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -884,7 +1156,7 @@ public final class ChatEngine {
             guard let presence = try? decode(PresenceEvent.self, from: event.data) else { return }
             try? db.setOnline(userId: presence.userId, online: presence.online)
             contacts = (try? db.contacts()) ?? []
-        case "contact.added":
+        case "contact.added", "contact.updated":
             guard let added = try? decode(ContactEvent.self, from: event.data) else { return }
             try? db.upsertContact(added.user)
             refreshFromDB()
@@ -892,6 +1164,16 @@ public final class ChatEngine {
             guard let removed = try? decode(ContactRemovedEvent.self, from: event.data) else { return }
             try? db.removeContact(userId: removed.userId)
             identityWarnings.removeValue(forKey: removed.userId)
+            refreshFromDB()
+        case "group.created", "group.updated":
+            guard let updated = try? decode(GroupEvent.self, from: event.data) else { return }
+            try? db.upsertGroup(updated.group)
+            refreshFromDB()
+        case "group.removed":
+            guard let removed = try? decode(GroupRemovedEvent.self, from: event.data) else { return }
+            try? db.deleteGroup(id: removed.groupId)
+            messagesByPeer.removeValue(forKey: removed.groupId)
+            if activePeerID == removed.groupId { activePeerID = nil }
             refreshFromDB()
         default:
             break
@@ -902,8 +1184,27 @@ public final class ChatEngine {
 
     private func refreshFromDB() {
         contacts = (try? db.contacts()) ?? []
-        conversations = (try? db.conversationSummaries()) ?? []
+        groups = (try? db.groups()) ?? []
+        var summaries = (try? db.conversationSummaries()) ?? []
+        // 会话列表由消息表推出；刚建的群还没有消息也要立刻出现在列表里
+        let listed = Set(summaries.map(\.peerId))
+        for group in groups where !listed.contains(group.id) {
+            summaries.append(ConversationSummary(peerId: group.id, lastMessage: nil, lastActivityAt: group.updatedAt, unreadCount: 0))
+        }
+        let prefs = (try? db.conversationPrefs()) ?? ConversationPrefs()
+        pinnedPeerIds = prefs.pinned
+        mutedPeerIds = prefs.muted
+        // 置顶会话固定在最前，两组内各自按最近活跃排序
+        conversations = summaries.sorted { lhs, rhs in
+            let lhsPinned = pinnedPeerIds.contains(lhs.peerId)
+            let rhsPinned = pinnedPeerIds.contains(rhs.peerId)
+            if lhsPinned != rhsPinned { return lhsPinned }
+            return lhs.lastActivityAt > rhs.lastActivityAt
+        }
         drafts = (try? db.allDrafts()) ?? [:]
+        contactRemarks = (try? db.contactRemarks()) ?? [:]
+        contactTags = (try? db.contactTags()) ?? [:]
+        favorites = (try? db.favorites()) ?? []
         var peers = Set(conversations.map(\.peerId))
         peers.formUnion(messagesByPeer.keys)
         if let activePeerID { peers.insert(activePeerID) }

@@ -34,9 +34,9 @@ struct LoginView: View {
                     VStack(spacing: 10) {
                         appIcon
                         Text("Echo")
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
-                        Text("端到端加密的即时通讯")
-                            .font(.callout)
+                            .font(Theme.wordmark)
+                        Text("简洁的移动即时通讯")
+                            .font(Theme.listBody)
                             .foregroundStyle(.secondary)
                     }
                     .padding(.top, 36)
@@ -51,14 +51,14 @@ struct LoginView: View {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9, weight: .semibold))
                         }
-                        .font(.caption)
+                        .font(Theme.caption)
                         .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("更改服务器，当前 \(model.serverURLString)")
 
                     Text("身份密钥仅保存在本机，暂不支持多设备与密钥备份；重装或换机后旧会话不可恢复。")
-                        .font(.caption)
+                        .font(Theme.caption)
                         .foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center)
                 }
@@ -127,14 +127,14 @@ struct LoginView: View {
 
             if mode == .register {
                 Text("用户名 3–20 位字母、数字或下划线；密码 6–72 位。")
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
+                    .font(Theme.caption)
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -142,22 +142,31 @@ struct LoginView: View {
             Button(action: submit) {
                 HStack(spacing: 6) {
                     if busy {
-                        ProgressView().controlSize(.small)
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
                     }
                     Text(mode == .login ? "登录" : "创建账号")
-                        .fontWeight(.medium)
+                        .font(Theme.rowTitle)
+                        .foregroundStyle(canSubmit || busy ? Color.white : Color.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
+                .frame(height: 46)
+                .background(
+                    canSubmit || busy ? Color.accentColor : Color.secondary.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous)
+                )
+                .contentShape(Rectangle())
+                .animation(.easeOut(duration: 0.12), value: canSubmit)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(.plain)
             .disabled(!canSubmit || busy)
+            .accessibilityLabel(mode == .login ? "登录" : "创建账号")
         }
         .padding(20)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
                 .strokeBorder(.separator.opacity(0.5), lineWidth: 1)
         )
         .animation(.default, value: mode)
@@ -203,12 +212,12 @@ private struct FieldChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .font(.system(size: 16))
+            .font(Theme.body)
             .padding(.horizontal, 12)
             .padding(.vertical, 11)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous)
                     .strokeBorder(focused ? Color.accentColor : Color(uiColor: .separator).opacity(0.6), lineWidth: focused ? 1.5 : 1)
             )
     }
@@ -233,19 +242,21 @@ private struct ServerEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("服务器地址") {
+                Section {
                     TextField("http://127.0.0.1:4000", text: $urlText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                     if !valid {
                         Text("远程服务器必须使用 https://（本机可使用 http://127.0.0.1）")
-                            .font(.caption)
+                            .font(Theme.caption)
                             .foregroundStyle(.red)
                     }
                     Text("当前：\(model.serverURLString)")
-                        .font(.caption)
+                        .font(Theme.caption)
                         .foregroundStyle(.secondary)
+                } header: {
+                    Text("服务器地址").cardEdgeAligned()
                 }
             }
             .navigationTitle("服务器")

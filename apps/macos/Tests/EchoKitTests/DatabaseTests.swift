@@ -86,9 +86,10 @@ final class DatabaseTests: XCTestCase {
         XCTAssertTrue(contacts[0].online)
         XCTAssertEqual(try db.contactIdentityKey(userId: "u1"), "IDKEY-1")
         XCTAssertNil(try db.contactIdentityKey(userId: "nobody"))
-        // 先收到密钥、后加联系人（或尚无资料）也要能写入身份码
+        // 先收到密钥、后加联系人（或尚无资料）也要能写入身份码；身份码存独立表，不能在联系人里插空白行
         try db.setContactIdentityKey(userId: "ghost", identityKey: "IDKEY-G")
         XCTAssertEqual(try db.contactIdentityKey(userId: "ghost"), "IDKEY-G")
+        XCTAssertFalse(try db.contacts().contains { $0.id == "ghost" })
         XCTAssertTrue(try db.contacts().contains { $0.id == "u1" && $0.username == "bob" && $0.displayName == "Bob" })
 
         let pickle = JSONValue.object(["session": .string("SESSION-SECRET-42")])
@@ -102,6 +103,24 @@ final class DatabaseTests: XCTestCase {
         db.close()
         let raw = readAllBytes(in: dir)
         XCTAssertFalse(raw.containsBytes(Data("SESSION-SECRET-42".utf8)))
+    }
+
+    func testContactRemarkPersistsAcrossUpsertAndSortsFirst() throws {
+        let dir = try makeTempDir("db")
+        let db = try openDB(dir)
+        try db.upsertContact(UserPublic(id: "u1", username: "bob", displayName: "Bob"))
+        try db.upsertContact(UserPublic(id: "u2", username: "carol", displayName: "Carol"))
+        try db.setContactRemark(userId: "u1", remark: "老友")
+        XCTAssertEqual(try db.contactRemarks(), ["u1": "老友"])
+        // 联系人资料刷新不覆盖本地备注
+        try db.upsertContact(UserPublic(id: "u1", username: "bob", displayName: "Bob New"))
+        XCTAssertEqual(try db.contactRemarks()["u1"], "老友")
+        // 排序按显示名：备注「老友」排在 Carol 之后
+        XCTAssertEqual(try db.contacts().map(\.id), ["u2", "u1"])
+        try db.setContactRemark(userId: "u1", remark: nil)
+        XCTAssertNil(try db.contactRemarks()["u1"])
+        XCTAssertEqual(try db.contacts().map(\.id), ["u1", "u2"])
+        db.close()
     }
 
     func testSettingsAndDrafts() throws {
@@ -207,15 +226,66 @@ final class DatabaseTests: XCTestCase {
         try db.saveSession(peerId: "u1", pickle: .object([:]))
         try db.setDraft(peerId: "u1", text: "草稿")
         _ = try db.insertMessage(StoredMessage(clientMsgId: "m", serverId: 1, peerId: "u1", direction: .incoming, payload: .makeText("hi"), status: .received, createdAt: 1))
+        try db.upsertGroup(GroupDto(
+            id: "g_1", name: "群", ownerId: "u1",
+            members: [UserPublic(id: "u1", username: "bob", displayName: "Bob")],
+            createdAt: 1, updatedAt: 1
+        ))
 
         try db.clearUserData()
         XCTAssertEqual(try db.loadAccount(), account)
         XCTAssertEqual(try db.setting("owner_user_id"), "u1")
         XCTAssertEqual(try db.syncCursor(), 0)
         XCTAssertTrue(try db.contacts().isEmpty)
+        XCTAssertTrue(try db.groups().isEmpty)
+        XCTAssertNil(try db.contactIdentityKey(userId: "u1"))
         XCTAssertNil(try db.loadSession(peerId: "u1"))
         XCTAssertNil(try db.draft(peerId: "u1"))
         XCTAssertTrue(try db.messages(peerId: "u1").isEmpty)
+        db.close()
+    }
+
+    func testGroupsRoundTripOverwriteAndSyncPrune() throws {
+        let dir = try makeTempDir("db")
+        let db = try openDB(dir)
+        let alice = UserPublic(id: "u1", username: "alice", displayName: "Alice")
+        let bob = UserPublic(id: "u2", username: "bob", displayName: "Bob", online: true)
+        let carol = UserPublic(id: "u3", username: "carol", displayName: "Carol")
+        let g1 = GroupDto(id: "g_1", name: "周末小聚", ownerId: "u1", members: [alice, bob, carol], createdAt: 100, updatedAt: 100)
+        let g2 = GroupDto(id: "g_2", name: "项目组", ownerId: "u1", members: [alice, bob], createdAt: 200, updatedAt: 300)
+        try db.upsertGroup(g1)
+        try db.upsertGroup(g2)
+        XCTAssertEqual(try db.groups().map(\.id), ["g_2", "g_1"], "按 updated_at 倒序")
+        XCTAssertEqual(try db.group(id: "g_1")?.members.map(\.id), ["u1", "u2", "u3"], "成员顺序按服务端返回")
+        XCTAssertTrue(try db.group(id: "g_1")?.members[1].online ?? false)
+
+        // 改名 + 移除成员：整组覆盖写
+        let renamed = GroupDto(id: "g_1", name: "改名了", ownerId: "u1", members: [alice, carol], createdAt: 100, updatedAt: 400)
+        try db.upsertGroup(renamed)
+        XCTAssertEqual(try db.group(id: "g_1")?.name, "改名了")
+        XCTAssertEqual(try db.group(id: "g_1")?.members.map(\.id), ["u1", "u3"])
+
+        // 群消息以群 id 作 peer_id 存，senderId 持久化
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "gm1", serverId: 1, peerId: "g_1", senderId: "u2", direction: .incoming,
+            payload: .makeText("群里的话"), status: .received, createdAt: 500
+        ))
+        XCTAssertEqual(try db.messages(peerId: "g_1").first?.senderId, "u2")
+        _ = try db.insertMessage(StoredMessage(
+            clientMsgId: "gm2", serverId: 2, peerId: "g_2", senderId: "u2", direction: .incoming,
+            payload: .makeText("将被清理"), status: .received, createdAt: 600
+        ))
+        try db.setDraft(peerId: "g_2", text: "群里草稿")
+
+        // syncGroups 以服务端为准：服务端列表里没有的群连同消息、草稿一起清掉
+        try db.syncGroups([renamed])
+        XCTAssertEqual(try db.groups().map(\.id), ["g_1"])
+        XCTAssertTrue(try db.messages(peerId: "g_2").isEmpty)
+        XCTAssertNil(try db.draft(peerId: "g_2"))
+
+        try db.syncGroups([])
+        XCTAssertTrue(try db.groups().isEmpty)
+        XCTAssertTrue(try db.messages(peerId: "g_1").isEmpty)
         db.close()
     }
 

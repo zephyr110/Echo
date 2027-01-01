@@ -8,8 +8,18 @@ struct ChatView: View {
     @State private var showInfo = false
     @State private var errorText: String?
     @State private var didAutoSend = false
+    @State private var forwardPreviewTarget: StoredMessage?
     @State private var isVisible = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+
+    private var isGroup: Bool {
+        EchoProtocol.isGroupID(peerId)
+    }
+
+    private var group: GroupDto? {
+        isGroup ? engine.groups.first { $0.id == peerId } : nil
+    }
 
     private var peer: UserPublic? {
         engine.contacts.first { $0.id == peerId }
@@ -20,11 +30,20 @@ struct ChatView: View {
     }
 
     private var isTyping: Bool {
-        engine.typingPeers.contains(peerId)
+        !isGroup && engine.typingPeers.contains(peerId)
     }
 
     private var isBlocked: Bool {
-        engine.blockedUserIds.contains(peerId)
+        !isGroup && engine.blockedUserIds.contains(peerId)
+    }
+
+    /// 私聊标题用备注优先的显示名，已不是联系人时退回「会话」；群聊标题带人数（参考图「群名 (32)」）
+    private var titleName: String {
+        if isGroup {
+            let name = engine.displayName(for: peerId)
+            return group.map { "\(name) (\($0.members.count))" } ?? name
+        }
+        return peer == nil ? "会话" : engine.displayName(for: peerId)
     }
 
     var body: some View {
@@ -64,33 +83,27 @@ struct ChatView: View {
                 Button {
                     showInfo = true
                 } label: {
+                    // 顶部只显示名称（群聊带人数），不放头像；不展示在线/离线状态
                     VStack(spacing: 0) {
-                        Text(peer?.displayName ?? "会话")
-                            .font(.system(size: 15, weight: .semibold))
+                        Text(titleName)
+                            .font(Theme.rowTitle)
                             .foregroundStyle(.primary)
-                        HStack(spacing: 3) {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 8))
-                            Text(subtitle)
-                                .font(.system(size: 11))
+                            .lineLimit(1)
+                        if isTyping {
+                            Text("正在输入…")
+                                .font(Theme.meta)
+                                .foregroundStyle(Color.accentColor)
                         }
-                        .foregroundStyle(isTyping ? Color.accentColor : Color.secondary)
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(peer?.displayName ?? "会话")，\(subtitle)，点按查看资料与安全码")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showInfo = true
-                } label: {
-                    Image(systemName: "person.circle")
-                }
-                .accessibilityLabel("联系人资料与安全码")
+                .accessibilityLabel("\(titleName)\(isTyping ? "，正在输入…" : "")，\(isGroup ? "点按查看群聊资料" : "点按查看资料与安全码")")
             }
         }
         .sheet(isPresented: $showInfo) {
-            if let peer {
+            if isGroup {
+                GroupProfileView(engine: engine, groupId: peerId)
+            } else if let peer {
                 ContactProfileView(engine: engine, contact: peer)
             } else {
                 // 已不是联系人（被删好友/对方移除）：给可关闭的说明页，别弹空白 sheet
@@ -107,6 +120,13 @@ struct ChatView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $forwardPreviewTarget) { message in
+            ForwardSheet(engine: engine, message: message)
+        }
+        .onChange(of: engine.groups) { _, _ in
+            // 退群或被移出后本地群已清掉：自动退回上一页，避免停在已不存在的群会话
+            if isGroup, group == nil { dismiss() }
         }
         .onAppear {
             isVisible = true
@@ -137,12 +157,11 @@ struct ChatView: View {
                 didAutoSend = true
                 _ = try? await engine.sendText(text, to: peerId)
             }
+            if DebugHooks.openForward, let last = messages.last {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                forwardPreviewTarget = last
+            }
         }
-    }
-
-    private var subtitle: String {
-        if isTyping { return "正在输入…" }
-        return peer?.online == true ? "在线 · 端到端加密" : "端到端加密"
     }
 }
 
@@ -156,7 +175,7 @@ private struct IdentityWarningBanner: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.shield.fill")
                 Text(text)
-                    .font(.footnote)
+                    .font(Theme.secondary)
                 Spacer(minLength: 4)
             }
             HStack(spacing: 8) {
@@ -164,7 +183,7 @@ private struct IdentityWarningBanner: View {
                 Button("查看安全码", action: onReview)
                 Button("知道了", action: onDismiss)
             }
-            .font(.footnote)
+            .font(Theme.secondary)
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
@@ -184,7 +203,7 @@ private struct AttachmentErrorBanner: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
             Text(text)
-                .font(.footnote)
+                .font(Theme.secondary)
                 .lineLimit(2)
             Spacer()
             Button("好", action: onDismiss)
@@ -207,7 +226,7 @@ private struct BlockedBar: View {
             Image(systemName: "hand.raised.fill")
                 .foregroundStyle(.secondary)
             Text("已屏蔽，解除后可继续发送消息")
-                .font(.footnote)
+                .font(Theme.secondary)
                 .foregroundStyle(.secondary)
             Spacer()
             Button("解除屏蔽", action: onUnblock)

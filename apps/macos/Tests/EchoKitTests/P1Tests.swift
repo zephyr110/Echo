@@ -78,4 +78,17 @@ final class P1Tests: XCTestCase {
         )
         XCTAssertNoThrow(try ChatEngine(config: secure))
     }
+
+    func testUnknownCommandDetection() {
+        XCTAssertTrue(ChatEngine.isUnknownCommand(
+            WSClientError.server(code: "BAD_REQUEST", message: "unknown command: groups.list")
+        ))
+        XCTAssertFalse(ChatEngine.isUnknownCommand(
+            WSClientError.server(code: "BAD_REQUEST", message: "invalid group name")
+        ))
+        XCTAssertFalse(ChatEngine.isUnknownCommand(
+            WSClientError.server(code: "AUTH_INVALID", message: "unknown command: groups.list")
+        ))
+        XCTAssertFalse(ChatEngine.isUnknownCommand(WSClientError.timeout))
+    }
 }

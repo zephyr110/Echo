@@ -3,6 +3,12 @@ import Foundation
 public enum EchoProtocol {
     public static let version = 1
     public static let maxEnvelopeBytes = 512 * 1024
+    /// 群 id 前缀：会话 id（peerId）以它开头即群聊
+    public static let groupIDPrefix = "g_"
+
+    public static func isGroupID(_ id: String) -> Bool {
+        id.hasPrefix(groupIDPrefix)
+    }
 }
 
 public enum ConversationID {
@@ -138,6 +144,8 @@ public struct MessageDto: Codable, Equatable, Sendable {
     public let envelope: String
     public let createdAt: Int64
     public let readAt: Int64?
+    /// 群消息所属的群 id；私聊为 nil
+    public let groupId: String?
 }
 
 public struct SyncReply: Codable, Equatable, Sendable {
@@ -152,6 +160,8 @@ public struct NewMessageEvent: Codable, Equatable, Sendable {
     public let envelopeKind: String
     public let envelope: String
     public let createdAt: Int64
+    /// 群消息所属的群 id；私聊为 nil
+    public let groupId: String?
 }
 
 public struct ReadData: Codable, Equatable, Sendable {
@@ -221,6 +231,82 @@ public struct KeyPublishReply: Codable, Equatable, Sendable {
 
 public struct BlocksReply: Codable, Equatable, Sendable {
     public let userIds: [String]
+}
+
+// MARK: - 群聊
+
+public struct GroupDto: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let ownerId: String
+    public let members: [UserPublic]
+    public let createdAt: Int64
+    public let updatedAt: Int64
+
+    public init(
+        id: String,
+        name: String,
+        ownerId: String,
+        members: [UserPublic],
+        createdAt: Int64,
+        updatedAt: Int64
+    ) {
+        self.id = id
+        self.name = name
+        self.ownerId = ownerId
+        self.members = members
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct GroupUpdateData: Codable, Equatable, Sendable {
+    public let groupId: String
+    public let name: String
+}
+
+public struct GroupMembersData: Codable, Equatable, Sendable {
+    public let groupId: String
+    public let userIds: [String]
+}
+
+public struct GroupIdData: Codable, Equatable, Sendable {
+    public let groupId: String
+}
+
+public struct GroupReply: Codable, Equatable, Sendable {
+    public let group: GroupDto
+}
+
+public struct GroupsReply: Codable, Equatable, Sendable {
+    public let groups: [GroupDto]
+}
+
+/// 群消息按成员逐个扇出的密文信封（发件人自己那份只存本地）
+public struct GroupEnvelope: Codable, Equatable, Sendable {
+    public let to: String
+    public let envelopeKind: String
+    public let envelope: String
+
+    public init(to: String, envelopeKind: String, envelope: String) {
+        self.to = to
+        self.envelopeKind = envelopeKind
+        self.envelope = envelope
+    }
+}
+
+public struct GroupSendData: Codable, Equatable, Sendable {
+    public let clientMsgId: String
+    public let groupId: String
+    public let envelopes: [GroupEnvelope]
+}
+
+public struct GroupEvent: Codable, Equatable, Sendable {
+    public let group: GroupDto
+}
+
+public struct GroupRemovedEvent: Codable, Equatable, Sendable {
+    public let groupId: String
 }
 
 // MARK: - E2EE payload（只存在于密文里）
