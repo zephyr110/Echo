@@ -644,7 +644,12 @@ pub fn groups_of_user(conn: &Connection, user_id: &str) -> rusqlite::Result<Vec<
     Ok(out)
 }
 
-pub fn rename_group(conn: &Connection, group_id: &str, name: &str, now: i64) -> rusqlite::Result<()> {
+pub fn rename_group(
+    conn: &Connection,
+    group_id: &str,
+    name: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE groups SET name = ?2, updated_at = ?3 WHERE id = ?1",
         params![group_id, name, now],

@@ -1120,7 +1120,10 @@ async fn group_create_send_fanout_and_sync() {
 
     // 普通成员也能改名；发起人没收到的只有自己触发的更新
     let renamed = bob
-        .request_ok("group.update", json!({"group_id": gid, "name": "周末小聚2"}))
+        .request_ok(
+            "group.update",
+            json!({"group_id": gid, "name": "周末小聚2"}),
+        )
         .await;
     assert_eq!(renamed["group"]["name"], "周末小聚2");
     let ev = alice.wait_event("group.updated").await;
@@ -1268,12 +1271,15 @@ async fn group_membership_lifecycle() {
     assert_eq!(code, "NOT_MEMBER");
 
     // 最后一人退群：群被删除
-    bob.request_ok("group.leave", json!({"group_id": gid})).await;
+    bob.request_ok("group.leave", json!({"group_id": gid}))
+        .await;
     let ev = bob.wait_event("group.removed").await;
     assert_eq!(ev["data"]["group_id"], gid);
     let list = bob.request_ok("groups.list", json!({})).await;
     assert!(list["groups"].as_array().unwrap().is_empty());
-    let ok = bob.request_ok("group.leave", json!({"group_id": gid})).await;
+    let ok = bob
+        .request_ok("group.leave", json!({"group_id": gid}))
+        .await;
     assert_eq!(ok["ok"], true);
     let code = bob
         .request_err(

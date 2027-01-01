@@ -310,7 +310,13 @@ fn patch_members_online(state: &Arc<AppState>, group: &mut GroupDto) {
 
 /// 把群事件推给群内除 `exclude` 外的所有成员
 fn emit_group_event(state: &Arc<AppState>, name: &str, group: &GroupDto, exclude: &str) {
-    let payload = event(name, serde_json::to_value(GroupEvent { group: group.clone() }).unwrap());
+    let payload = event(
+        name,
+        serde_json::to_value(GroupEvent {
+            group: group.clone(),
+        })
+        .unwrap(),
+    );
     for m in &group.members {
         if m.id != exclude {
             state.send_to_user(&m.id, payload.clone());
@@ -693,13 +699,15 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
             let mut group = {
                 let conn = state.db.lock().unwrap();
                 for id in &member_ids {
-                    if db::find_user_by_id(&conn, id).map_err(internal_err)?.is_none() {
+                    if db::find_user_by_id(&conn, id)
+                        .map_err(internal_err)?
+                        .is_none()
+                    {
                         return Err(CmdErr::new("USER_NOT_FOUND", "user not found"));
                     }
                 }
                 let gid = format!("{}{}", GROUP_ID_PREFIX, uuid::Uuid::new_v4().simple());
-                db::insert_group(&conn, &gid, name, uid, &member_ids, now)
-                    .map_err(internal_err)?;
+                db::insert_group(&conn, &gid, name, uid, &member_ids, now).map_err(internal_err)?;
                 db::group_dto(&conn, &gid)
                     .map_err(internal_err)?
                     .expect("group just inserted")
@@ -760,7 +768,10 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                     return Err(CmdErr::new("NOT_MEMBER", "not a member of this group"));
                 }
                 for id in &user_ids {
-                    if db::find_user_by_id(&conn, id).map_err(internal_err)?.is_none() {
+                    if db::find_user_by_id(&conn, id)
+                        .map_err(internal_err)?
+                        .is_none()
+                    {
                         return Err(CmdErr::new("USER_NOT_FOUND", "user not found"));
                     }
                 }
@@ -768,8 +779,8 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                 if existing.len() + user_ids.len() > 200 {
                     return Err(CmdErr::bad("group is full"));
                 }
-                let added =
-                    db::add_group_members(&conn, &d.group_id, &user_ids, now).map_err(internal_err)?;
+                let added = db::add_group_members(&conn, &d.group_id, &user_ids, now)
+                    .map_err(internal_err)?;
                 let group = db::group_dto(&conn, &d.group_id)
                     .map_err(internal_err)?
                     .expect("group exists");
@@ -794,7 +805,10 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                     .map_err(internal_err)?
                     .ok_or_else(|| CmdErr::new("GROUP_NOT_FOUND", "group not found"))?;
                 if row.owner_id != uid {
-                    return Err(CmdErr::new("FORBIDDEN", "only the owner can remove members"));
+                    return Err(CmdErr::new(
+                        "FORBIDDEN",
+                        "only the owner can remove members",
+                    ));
                 }
                 let mut removed: Vec<String> = Vec::new();
                 for id in &d.user_ids {
@@ -849,8 +863,7 @@ fn handle_command(state: &Arc<AppState>, uid: &str, frame: &ClientFrame) -> Resu
                         db::set_group_owner(&conn, &d.group_id, &remaining[0], now)
                             .map_err(internal_err)?;
                     }
-                    db::remove_group_member(&conn, &d.group_id, uid, now)
-                        .map_err(internal_err)?;
+                    db::remove_group_member(&conn, &d.group_id, uid, now).map_err(internal_err)?;
                     let group = db::group_dto(&conn, &d.group_id)
                         .map_err(internal_err)?
                         .expect("group exists");
