@@ -211,7 +211,7 @@ struct ActionCard: View {
     }
 
     private var label: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(spacing: 5) {
             Image(systemName: systemImage)
                 .font(.system(size: 21, weight: .medium))
                 .foregroundStyle(tint)
@@ -226,7 +226,7 @@ struct ActionCard: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .padding(12)
         .background(CardStyle.fill, in: RoundedRectangle(cornerRadius: CardStyle.radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: CardStyle.radius, style: .continuous).strokeBorder(CardStyle.stroke, lineWidth: 0.5))
