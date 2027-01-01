@@ -1034,11 +1034,22 @@ public final class ChatEngine {
 
     // MARK: - 群聊
 
+    /// 服务端回「unknown command」：新版客户端连旧版服务端时该命令不存在
+    static func isUnknownCommand(_ error: Error) -> Bool {
+        guard case WSClientError.server(let code, let message) = error else { return false }
+        return code == "BAD_REQUEST" && message.hasPrefix("unknown command")
+    }
+
     public func refreshGroups() async throws {
-        let data = try await requireWS().request("groups.list")
-        let reply = try decode(GroupsReply.self, from: data)
-        try db.syncGroups(reply.groups)
-        refreshFromDB()
+        do {
+            let data = try await requireWS().request("groups.list")
+            let reply = try decode(GroupsReply.self, from: data)
+            try db.syncGroups(reply.groups)
+            refreshFromDB()
+        } catch {
+            // 旧版服务端没有群聊命令：跳过群同步，别让整条连接卡进重连循环
+            if !Self.isUnknownCommand(error) { throw error }
+        }
     }
 
     @discardableResult
