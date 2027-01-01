@@ -83,23 +83,16 @@ struct ChatView: View {
                 Button {
                     showInfo = true
                 } label: {
-                    HStack(spacing: 8) {
-                        // 不展示在线/离线状态，导航栏头像也不叠绿点；群聊用成员拼图头像
-                        if isGroup {
-                            GroupAvatarView(members: group?.members ?? [], size: 36)
-                        } else {
-                            AvatarView(name: peer?.displayName ?? "会话", id: peerId, avatar: peer?.avatar, online: nil, size: 36)
-                        }
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(titleName)
-                                .font(Theme.rowTitle)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            if isTyping {
-                                Text("正在输入…")
-                                    .font(Theme.meta)
-                                    .foregroundStyle(Color.accentColor)
-                            }
+                    // 顶部只显示名称（群聊带人数），不放头像；不展示在线/离线状态
+                    VStack(spacing: 0) {
+                        Text(titleName)
+                            .font(Theme.rowTitle)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if isTyping {
+                            Text("正在输入…")
+                                .font(Theme.meta)
+                                .foregroundStyle(Color.accentColor)
                         }
                     }
                 }

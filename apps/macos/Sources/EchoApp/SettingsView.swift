@@ -22,7 +22,7 @@ struct SettingsView: View {
 
             Section("通知") {
                 Toggle("在通知中显示消息内容", isOn: $notificationPreview)
-                Text("关闭时仅在通知中提示「新消息」。")
+                Text("关闭时仅在通知中提示有新消息。")
                     .font(Theme.caption)
                     .foregroundStyle(.secondary)
             }

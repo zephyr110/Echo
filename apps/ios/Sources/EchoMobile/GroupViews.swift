@@ -59,7 +59,7 @@ struct CreateGroupSheet: View {
                             if defaultName.isEmpty {
                                 Text("留空则使用成员昵称作为群聊名称。").cardEdgeAligned()
                             } else {
-                                Text("留空将使用「\(defaultName)」。").cardEdgeAligned()
+                                Text("留空将使用 \(defaultName)。").cardEdgeAligned()
                             }
                         }
                         Section {

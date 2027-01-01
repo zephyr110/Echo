@@ -255,7 +255,7 @@ struct MyCardSheet: View {
                 .padding(.horizontal, 20)
                 .disabled((me?.username ?? "").isEmpty)
 
-                Text("把用户名告诉好友，对方在「添加好友」中搜索即可添加你。")
+                Text("把用户名告诉好友，对方在添加好友页搜索即可添加你。")
                     .font(Theme.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

@@ -109,7 +109,7 @@ struct TagManagerView: View {
                 ContentUnavailableView {
                     Label("还没有标签", systemImage: "tag")
                 } description: {
-                    Text("点右上角「+」新建标签并选择联系人")
+                    Text("点右上角加号新建标签并选择联系人")
                 }
             }
         }
@@ -135,7 +135,7 @@ struct TagManagerView: View {
             Text("新名称会同步到该标签下的所有联系人。")
         }
         .confirmationDialog(
-            "删除标签「\(deleteTarget ?? "")」？",
+            "删除标签 \(deleteTarget ?? "")？",
             isPresented: Binding(
                 get: { deleteTarget != nil },
                 set: { if !$0 { deleteTarget = nil } }

@@ -112,7 +112,7 @@ struct GroupListView: View {
             } label: {
                 HStack(spacing: 3) {
                     Text(sort == .activity ? "按最近活跃" : "按群名")
-                    Image(systemName: "chevron.up.chevron.down")
+                    Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 10, weight: .semibold))
                 }
                 .font(Theme.captionMedium)
@@ -134,9 +134,9 @@ struct GroupListView: View {
 
     private var emptyDescription: String {
         switch filter {
-        case .all: return "在「聊天」右上角「+」里可以发起群聊。"
+        case .all: return "在聊天页右上角点加号可以发起群聊。"
         case .unread: return "所有群聊消息都看过了。"
-        case .common: return "长按会话选择「置顶聊天」后，会出现在这里。"
+        case .common: return "长按会话并置顶后，会出现在这里。"
         }
     }
 

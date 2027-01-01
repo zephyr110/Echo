@@ -30,7 +30,7 @@ struct FavoritesView: View {
                 ContentUnavailableView {
                     Label("还没有收藏", systemImage: "star")
                 } description: {
-                    Text("长按消息选择「收藏」，重要的消息会留在这里")
+                    Text("长按消息并收藏，重要的消息会留在这里")
                 }
             }
         }

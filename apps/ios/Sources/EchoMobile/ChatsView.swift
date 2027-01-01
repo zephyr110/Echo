@@ -80,7 +80,7 @@ struct ChatsView: View {
                         ContentUnavailableView {
                             Label("暂无会话", systemImage: "bubble.left.and.bubble.right")
                         } description: {
-                            Text("点右上角「+」新建会话、发起群聊或添加好友")
+                            Text("点右上角加号新建会话、发起群聊或添加好友")
                         }
                     }
                 }
@@ -109,7 +109,8 @@ struct ChatsView: View {
                     Button {
                         showGroups = true
                     } label: {
-                        Label("我的群聊", systemImage: "person.3.sequence")
+                        // person.3.sequence 与「发起群聊」的 person.3 几乎一样，用「人 + 齿轮」表达群管理
+                        Label("我的群聊", systemImage: "person.2.badge.gearshape")
                     }
                 } label: {
                     Image(systemName: "plus")

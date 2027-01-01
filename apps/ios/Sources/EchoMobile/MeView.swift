@@ -133,7 +133,7 @@ struct MeView: View {
             } header: {
                 Text("轻工具").cardEdgeAligned()
             } footer: {
-                Text("开启「通知预览」时通知会显示消息内容，关闭时仅提示「新消息」。").cardEdgeAligned()
+                Text("开启通知预览后，通知里会显示消息内容；关闭时仅提示有新消息。").cardEdgeAligned()
             }
 
             Section {

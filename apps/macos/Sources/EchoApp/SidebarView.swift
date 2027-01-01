@@ -430,7 +430,7 @@ struct NewChatSheet: View {
                 ContentUnavailableView {
                     Label("还没有联系人", systemImage: "person.2")
                 } description: {
-                    Text("先到「联系人」搜索用户名并添加。")
+                    Text("先到联系人页搜索用户名并添加。")
                 }
                 .frame(height: 280)
             } else {
